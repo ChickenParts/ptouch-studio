@@ -264,6 +264,36 @@ void testArtwork()
     }
 }
 
+void testBlankLinesDoNotShiftText()
+{
+    // A stray newline before or after the text must neither shrink it nor push
+    // it off-centre: the ink stays centred in the printable strip.
+    Spec plain;
+    plain.tapeMm = 24.0;
+    plain.text = QStringLiteral("Example\nasdfasfd\nasdfasdf");
+    const Layout lp = computeLayout(plain);
+    for (const QString &text : {plain.text + QStringLiteral("\n"),
+                                QStringLiteral("\n") + plain.text}) {
+        Spec s = plain;
+        s.text = text;
+        const Layout l = computeLayout(s);
+        checkNear(l.sizePt, lp.sizePt, 0.2, "blank edge line keeps the font size");
+        const QImage img = renderToImage(s, l, 360);
+        int top = -1, bottom = -1;
+        for (int y = 0; y < img.height(); ++y)
+            for (int x = 0; x < img.width(); ++x)
+                if (qGray(img.pixel(x, y)) < 128) {
+                    if (top < 0) top = y;
+                    bottom = y;
+                    break;
+                }
+        const double safeTop = (s.pagePt() - s.printablePt()) / 2 * 5.0;   // 360/72
+        const double safeBottom = img.height() - safeTop;
+        checkNear(top - safeTop, safeBottom - 1 - bottom, 6.0,
+                  "text with a blank edge line is centred vertically");
+    }
+}
+
 void testLogoAndQr(const QString &workDir)
 {
     // A logo and a QR code are independent elements and both land on the label.
@@ -474,6 +504,7 @@ int main(int argc, char *argv[])
     testGlyphDetection();
     testArtwork();
     testLogoAndQr(dir.path());
+    testBlankLinesDoNotShiftText();
     testStatusDecoding();
     testSdpChannel();
     testOpenTimeout(dir.path());

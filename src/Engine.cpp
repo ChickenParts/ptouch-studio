@@ -220,6 +220,15 @@ Measurement measure(const Spec &spec, double sizePt)
     Measurement m;
     m.lineHeight = fm.height() / u * spec.lineSpacing;
 
+    // Blank lines carry no ink. A blank line at the start or end (typically a
+    // stray trailing newline) must not count towards the ink box, or the visible
+    // text is shrunk and pushed off-centre. Blank lines between text still take
+    // their place through the line offsets. Only an all-blank text falls back to
+    // font metrics.
+    bool anyInk = false;
+    for (const QString &line : lines)
+        anyInk = anyInk || !line.trimmed().isEmpty();
+
     double top = 0, bottom = 0;
     bool first = true;
     for (int i = 0; i < lines.size(); ++i) {
@@ -227,6 +236,9 @@ Measurement measure(const Spec &spec, double sizePt)
         const double advance = fm.horizontalAdvance(line) / u;
         m.widths << advance;
         m.textWidth = std::max(m.textWidth, advance);
+
+        if (anyInk && line.trimmed().isEmpty())
+            continue;
 
         double lineTop, lineBottom;
         const QRectF tight = line.trimmed().isEmpty() ? QRectF() : fm.tightBoundingRect(line);
