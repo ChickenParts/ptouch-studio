@@ -405,8 +405,14 @@ int cmdRender(const QStringList &args)
     }
     for (const QString &r : p.values(QStringLiteral("record")))
         records << parseRecordText(r);
+    const bool recordsGiven = p.isSet(QStringLiteral("records")) || p.isSet(QStringLiteral("record"));
+    if (recordsGiven && records.isEmpty()) {
+        // An empty batch must not quietly turn into the sample label.
+        err() << QStringLiteral("No records given — nothing rendered.") << Qt::endl;
+        return 1;
+    }
     if (records.isEmpty())
-        records << tpl.sample;   // nothing given: the template's own sample
+        records << tpl.sample;   // no records asked for: the template's own sample
 
     const Config cfg = Config::load();
     Spec base = tpl.spec;
@@ -422,6 +428,10 @@ int cmdRender(const QStringList &args)
             problems << QStringLiteral("record %1: %2").arg(i + 1).arg(error);
         specs << s;
         layouts << computeLayout(s);
+        // A logo that cannot be decoded or a code that cannot be encoded would
+        // otherwise leave a label without it — treat it like a missing field.
+        if (!layouts.last().artworkError.isEmpty())
+            problems << QStringLiteral("record %1: %2").arg(i + 1).arg(layouts.last().artworkError);
         if (layouts.last().overflow)
             problems << QStringLiteral("record %1: %2").arg(i + 1)
                             .arg(layouts.last().warnings.join(QStringLiteral("; ")));
