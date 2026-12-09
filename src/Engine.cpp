@@ -247,11 +247,16 @@ struct Measurement {
 // asks for. Blank tape the head cannot reach and the side margin already give
 // clearance, so only the part of the quiet zone that the surroundings do not
 // cover is kept; the code itself grows accordingly. On narrow tape, where the
-// unprintable edge is thin, the full quiet zone stays.
+// unprintable edge is thin, or a frame runs along the strip, the full quiet
+// zone stays.
 QImage trimQrQuietZone(const QImage &image, const Spec &spec, double marginPt)
 {
     const int modules = image.height() - 2 * QrQuietModules;
-    const double clearancePt = std::min((spec.tapePt() - spec.printablePt()) / 2, marginPt);
+    // A frame is drawn on the edge of the printable strip, so with a frame
+    // there is no blank tape next to the code: keep the full quiet zone.
+    const double clearancePt = spec.frame
+                                   ? 0.0
+                                   : std::min((spec.tapePt() - spec.printablePt()) / 2, marginPt);
     int keep = QrQuietModules;
     for (int q = 0; q <= QrQuietModules; ++q) {
         const double modulePt = spec.printablePt() / (modules + 2 * q);

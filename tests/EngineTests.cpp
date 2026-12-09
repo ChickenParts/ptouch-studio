@@ -272,6 +272,10 @@ void testArtwork()
         const Layout ln = computeLayout(narrow);
         check(ln.artwork.width() > raw.width() - 2 * QrQuietModules,
               "12 mm: part of the quiet zone is kept");
+        Spec framed = qr;
+        framed.frame = true;
+        check(computeLayout(framed).artwork.width() == raw.width(),
+              "with a frame the full quiet zone is kept");
     } else {
         std::printf("skipped: built without libqrencode\n");
     }
