@@ -117,6 +117,9 @@ int cmdPrint(const QStringList &args)
     p.addOption({QStringLiteral("image-size"),
                  QStringLiteral("picture height in % of the printable height (10-100)"),
                  QStringLiteral("percent"), QStringLiteral("100")});
+    p.addOption({QStringLiteral("line-sizes"),
+                 QStringLiteral("size of each line in %, e.g. \"100,50\"; later lines repeat the last"),
+                 QStringLiteral("list")});
     p.addOption({QStringLiteral("valign"),
                  QStringLiteral("top | center | bottom"), QStringLiteral("value"),
                  QStringLiteral("center")});
@@ -171,6 +174,7 @@ int cmdPrint(const QStringList &args)
     spec.italic = p.isSet(QStringLiteral("italic"));
     spec.align = alignFromString(p.value(QStringLiteral("align")));
     spec.valign = valignFromString(p.value(QStringLiteral("valign")));
+    spec.lineScales = parseLineScales(p.value(QStringLiteral("line-sizes")));
     spec.marginMm = p.value(QStringLiteral("margin")).toDouble();
     spec.copies = std::max(1, p.value(QStringLiteral("copies")).toInt());
     spec.frame = p.isSet(QStringLiteral("frame"));

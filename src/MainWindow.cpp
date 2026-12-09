@@ -334,6 +334,15 @@ QWidget *MainWindow::buildControls()
     m_lineSpacing->setValue(1.1);
     connect(m_lineSpacing, &QDoubleSpinBox::valueChanged, this, &MainWindow::refresh);
     form->addRow(tr("Line spacing"), m_lineSpacing);
+
+    m_lineSizes = new QLineEdit;
+    m_lineSizes->setPlaceholderText(tr("all lines 100 %"));
+    m_lineSizes->setToolTip(tr("Size of each line in %, e.g. \"100, 50\" for a big first "
+                               "line and a half-size second one. Further lines repeat the "
+                               "last value."));
+    m_lineSizes->setClearButtonEnabled(true);
+    connect(m_lineSizes, &QLineEdit::textChanged, this, &MainWindow::refresh);
+    form->addRow(tr("Line sizes"), m_lineSizes);
     textLayout->addLayout(form);
     v->addWidget(textGroup);
 
@@ -449,6 +458,7 @@ Spec MainWindow::collectSpec() const
     s.lengthMm = m_length->value();
     s.marginMm = m_margin->value();
     s.lineSpacing = m_lineSpacing->value();
+    s.lineScales = parseLineScales(m_lineSizes->text());
     s.frame = m_frame->isChecked();
     s.mirror = m_mirror->isChecked();
     s.autocut = m_cut->isChecked();
@@ -711,6 +721,7 @@ void MainWindow::saveTemplate()
     settings.setValue(QStringLiteral("lengthMm"), s.lengthMm);
     settings.setValue(QStringLiteral("marginMm"), s.marginMm);
     settings.setValue(QStringLiteral("lineSpacing"), s.lineSpacing);
+    settings.setValue(QStringLiteral("lineSizes"), formatLineScales(s.lineScales));
     settings.setValue(QStringLiteral("frame"), s.frame);
     settings.setValue(QStringLiteral("mirror"), s.mirror);
     settings.setValue(QStringLiteral("copies"), s.copies);
@@ -745,6 +756,7 @@ void MainWindow::loadTemplate()
     s.lengthMm = settings.value(QStringLiteral("lengthMm"), s.lengthMm).toDouble();
     s.marginMm = settings.value(QStringLiteral("marginMm"), s.marginMm).toDouble();
     s.lineSpacing = settings.value(QStringLiteral("lineSpacing"), s.lineSpacing).toDouble();
+    s.lineScales = parseLineScales(settings.value(QStringLiteral("lineSizes")).toString());
     s.frame = settings.value(QStringLiteral("frame"), s.frame).toBool();
     s.mirror = settings.value(QStringLiteral("mirror"), s.mirror).toBool();
     s.copies = settings.value(QStringLiteral("copies"), s.copies).toInt();
@@ -797,6 +809,7 @@ void MainWindow::applySpec(const Spec &spec)
     m_length->setValue(spec.lengthMm);
     m_margin->setValue(spec.marginMm);
     m_lineSpacing->setValue(spec.lineSpacing);
+    m_lineSizes->setText(formatLineScales(spec.lineScales));
     m_frame->setChecked(spec.frame);
     m_mirror->setChecked(spec.mirror);
     m_copies->setValue(spec.copies);
@@ -930,6 +943,7 @@ void MainWindow::storeSettings() const
     s.setValue(QStringLiteral("length"), m_length->value());
     s.setValue(QStringLiteral("margin"), m_margin->value());
     s.setValue(QStringLiteral("lineSpacing"), m_lineSpacing->value());
+    s.setValue(QStringLiteral("lineSizes"), m_lineSizes->text());
     s.setValue(QStringLiteral("frame"), m_frame->isChecked());
     s.setValue(QStringLiteral("cut"), m_cut->isChecked());
 }
@@ -951,6 +965,7 @@ void MainWindow::restoreSettings()
     m_length->setValue(s.value(QStringLiteral("length"), 50.0).toDouble());
     m_margin->setValue(s.value(QStringLiteral("margin"), 3.0).toDouble());
     m_lineSpacing->setValue(s.value(QStringLiteral("lineSpacing"), 1.1).toDouble());
+    m_lineSizes->setText(s.value(QStringLiteral("lineSizes")).toString());
     m_frame->setChecked(s.value(QStringLiteral("frame"), false).toBool());
     m_cut->setChecked(s.value(QStringLiteral("cut"), true).toBool());
 }

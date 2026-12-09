@@ -307,6 +307,36 @@ void testBlankLinesDoNotShiftText()
     }
 }
 
+void testLineSizes()
+{
+    // A half-size second line: the stack still fills the strip, the second line
+    // is drawn at half the first line's size, and the first line can be larger
+    // than it would be with two equal lines.
+    check(parseLineScales(QStringLiteral("100, 50")) == QList<double>({1.0, 0.5}),
+          "line sizes are parsed from percentages");
+    check(parseLineScales(QString()).isEmpty(), "no line sizes means all equal");
+
+    Spec equal;
+    equal.tapeMm = 24.0;
+    equal.text = QStringLiteral("USB CABLES\nTUB-0027 desk shelf");
+    Spec mixed = equal;
+    mixed.lineScales = {1.0, 0.5};
+    const Layout le = computeLayout(equal);
+    const Layout lm = computeLayout(mixed);
+    check(lm.lineFonts.size() == 2, "each line has its own font");
+    checkNear(lm.lineFonts.at(1).pixelSize(), lm.lineFonts.at(0).pixelSize() / 2.0, 1.0,
+              "second line is half the size of the first");
+    check(lm.sizePt > le.sizePt * 1.15, "big line grows when the second line is small");
+    checkNear(lm.inkHeight, mixed.printablePt(), 1.0, "mixed sizes still fill the strip");
+    check(lm.lineOffsets.at(1) < le.lineOffsets.at(1) * 1.2 && lm.lineOffsets.at(1) > 0,
+          "second baseline sits below the first");
+
+    // Repeat-last: a third line takes the last given size.
+    Spec three = mixed;
+    three.text += QStringLiteral("\nthird");
+    check(qFuzzyCompare(three.lineScale(2), 0.5), "lines past the list repeat the last size");
+}
+
 void testVerticalAlignment()
 {
     // Top/bottom put the ink against that edge of the printable strip, centre
@@ -561,6 +591,7 @@ int main(int argc, char *argv[])
     testLogoAndQr(dir.path());
     testBlankLinesDoNotShiftText();
     testVerticalAlignment();
+    testLineSizes();
     testStatusDecoding();
     testSdpChannel();
     testOpenTimeout(dir.path());

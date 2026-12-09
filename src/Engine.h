@@ -90,6 +90,10 @@ struct Spec {
     double lengthMm = 50.0;
     double marginMm = 3.0;
     double lineSpacing = 1.1;
+    // Size of each line relative to the computed font size (1.0 = full). Lines
+    // past the end repeat the last value; empty means every line at 1.0. Auto
+    // size scales the whole stack, so the ratios between lines are kept.
+    QList<double> lineScales;
     bool frame = false;
     bool mirror = false;
     bool autocut = true;
@@ -114,6 +118,7 @@ struct Spec {
     bool rotated = false;   // text and artwork turned 90°, for wide tape
 
     QStringList lines() const;
+    double lineScale(int line) const;
     double tapePt() const;        // physical tape width
     double printablePt() const;   // height the print head can blacken
 
@@ -146,9 +151,16 @@ struct Layout {
     double firstBaseline = 0;  // tape edge -> baseline of the first line
     double textWidth = 0;
     QList<double> lineWidths;
+    QList<QFont> lineFonts;      // font of each line (sizes may differ)
+    QList<double> lineOffsets;   // baseline of each line below the first one
     bool overflow = false;
     QStringList warnings;
 };
+
+// Line sizes as typed by people: percentages separated by commas or spaces,
+// e.g. "100, 50". Invalid entries are skipped; empty text gives an empty list.
+QList<double> parseLineScales(const QString &text);
+QString formatLineScales(const QList<double> &scales);
 
 QFont buildFont(const Spec &spec, double sizePt);
 Layout computeLayout(const Spec &spec);

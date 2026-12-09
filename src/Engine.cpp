@@ -5,6 +5,7 @@
 #include <QFontMetricsF>
 #include <QHash>
 #include <QRawFont>
+#include <QRegularExpression>
 #include <QMarginsF>
 #include <QPageLayout>
 #include <QPageSize>
@@ -102,6 +103,14 @@ QStringList Spec::lines() const
     return l;
 }
 
+double Spec::lineScale(int line) const
+{
+    if (lineScales.isEmpty())
+        return 1.0;
+    const double v = lineScales.at(std::min<qsizetype>(line, lineScales.size() - 1));
+    return std::clamp(v, 0.05, 1.0);
+}
+
 double Spec::tapePt() const
 {
     const Tape *t = tapeFor(tapeMm);
@@ -149,6 +158,27 @@ QList<Artwork> Spec::artworkItems() const
             items << a;
     }
     return items;
+}
+
+QList<double> parseLineScales(const QString &text)
+{
+    QList<double> scales;
+    static const QRegularExpression separators(QStringLiteral("[,;\\s%]+"));
+    for (const QString &part : text.split(separators, Qt::SkipEmptyParts)) {
+        bool ok = false;
+        const double percent = part.toDouble(&ok);
+        if (ok && percent > 0)
+            scales << std::clamp(percent / 100.0, 0.05, 1.0);
+    }
+    return scales;
+}
+
+QString formatLineScales(const QList<double> &scales)
+{
+    QStringList parts;
+    for (double s : scales)
+        parts << QString::number(qRound(s * 100));
+    return parts.join(QStringLiteral(", "));
 }
 
 QFont buildFont(const Spec &spec, double sizePt)
@@ -210,6 +240,7 @@ struct Measurement {
     double inkTop = 0;      // relative to the first baseline
     double textWidth = 0;
     QList<double> widths;
+    QList<double> offsets;  // baseline of each line below the first one
 };
 
 // renderCode() surrounds a QR code with the four-module quiet zone the standard
@@ -236,11 +267,22 @@ QImage trimQrQuietZone(const QImage &image, const Spec &spec, double marginPt)
 Measurement measure(const Spec &spec, double sizePt)
 {
     const QStringList lines = spec.lines();
-    const QFontMetricsF fm(buildFont(spec, sizePt));
     const double u = UnitsPerPt;
 
     Measurement m;
-    m.lineHeight = fm.height() / u * spec.lineSpacing;
+    // Each line may have its own size. The step from one baseline to the next
+    // is the previous line's descent plus this line's ascent, times the line
+    // spacing — for equal sizes that is the familiar font height × spacing.
+    double offset = 0, prevDescent = 0;
+    QList<QFontMetricsF> metrics;
+    for (int i = 0; i < lines.size(); ++i) {
+        metrics << QFontMetricsF(buildFont(spec, sizePt * spec.lineScale(i)));
+        if (i > 0)
+            offset += (prevDescent + metrics.last().ascent()) / u * spec.lineSpacing;
+        m.offsets << offset;
+        prevDescent = metrics.last().descent();
+    }
+    m.lineHeight = metrics.first().height() / u * spec.lineSpacing;
 
     // Blank lines carry no ink. A blank line at the start or end (typically a
     // stray trailing newline) must not count towards the ink box, or the visible
@@ -255,6 +297,7 @@ Measurement measure(const Spec &spec, double sizePt)
     bool first = true;
     for (int i = 0; i < lines.size(); ++i) {
         const QString &line = lines.at(i);
+        const QFontMetricsF &fm = metrics.at(i);
         const double advance = fm.horizontalAdvance(line) / u;
         m.widths << advance;
         m.textWidth = std::max(m.textWidth, advance);
@@ -271,8 +314,8 @@ Measurement measure(const Spec &spec, double sizePt)
             lineTop = tight.top() / u;
             lineBottom = tight.bottom() / u;
         }
-        lineTop += i * m.lineHeight;
-        lineBottom += i * m.lineHeight;
+        lineTop += m.offsets.at(i);
+        lineBottom += m.offsets.at(i);
 
         top = first ? lineTop : std::min(top, lineTop);
         bottom = first ? lineBottom : std::max(bottom, lineBottom);
@@ -407,6 +450,9 @@ Layout computeLayout(const Spec &spec)
     layout.firstBaseline = safeTop + inkOffset - m.inkTop;
     layout.textWidth = m.textWidth;
     layout.lineWidths = m.widths;
+    layout.lineOffsets = m.offsets;
+    for (int i = 0; i < m.widths.size(); ++i)
+        layout.lineFonts << buildFont(spec, size * spec.lineScale(i));
     return layout;
 }
 
@@ -457,11 +503,12 @@ void render(QPainter &painter, const Spec &spec, const Layout &layout)
     // the text output to keep one unit at 1/10 pt.
     painter.save();
     painter.scale(1.0 / UnitsPerPt, 1.0 / UnitsPerPt);
-    painter.setFont(layout.font);
-
-    double y = layout.firstBaseline;
     const QStringList lines = spec.lines();
     for (int i = 0; i < lines.size(); ++i) {
+        painter.setFont(i < layout.lineFonts.size() ? layout.lineFonts.at(i) : layout.font);
+        const double y = layout.firstBaseline
+                         + (i < layout.lineOffsets.size() ? layout.lineOffsets.at(i)
+                                                          : i * layout.lineHeight);
         const double w = i < layout.lineWidths.size() ? layout.lineWidths.at(i) : 0.0;
         double x;
         switch (spec.align) {
@@ -470,7 +517,6 @@ void render(QPainter &painter, const Spec &spec, const Layout &layout)
         default:           x = textLeft + (textRight - textLeft - w) / 2; break;
         }
         painter.drawText(QPointF(x * UnitsPerPt, y * UnitsPerPt), lines.at(i));
-        y += layout.lineHeight;
     }
     painter.restore();
 }
