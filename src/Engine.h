@@ -68,12 +68,15 @@ enum class ArtSide { Left, Right };
 // can carry several (e.g. a logo and a QR code); elements on the same side are
 // packed outward-in in list order, each separated by the side margin.
 struct Artwork {
-    QString picturePath;              // set for a picture …
+    QString picturePath;              // set for a picture (file) …
+    QByteArray pictureData;           // … or picture bytes held in memory
+    QByteArray pictureFormat;         //     Qt format of those bytes, e.g. "SVG"
     CodeType codeType = CodeType::None; // … or a code type with data
     QString codeData;
     ArtSide side = ArtSide::Left;
     double scale = 1.0;               // share of the printable height, 0.1 … 1
-    bool isEmpty() const { return picturePath.isEmpty() && codeType == CodeType::None; }
+    bool isPicture() const { return !picturePath.isEmpty() || !pictureData.isEmpty(); }
+    bool isEmpty() const { return !isPicture() && codeType == CodeType::None; }
 };
 
 struct Spec {
@@ -106,6 +109,8 @@ struct Spec {
     // independent elements. Everything is scaled to the printable height.
     using Side = ArtSide;
     QString picturePath;
+    QByteArray pictureData;           // embedded picture; wins over picturePath
+    QByteArray pictureFormat;
     CodeType codeType = CodeType::None;
     QString codeData;
     Side artworkSide = Side::Left;    // side of the code
@@ -182,5 +187,9 @@ QImage renderToImage(const Spec &spec, const Layout &layout, int dpi);
 // Writes a PDF whose page size matches the label exactly; returns it in points.
 struct PageSize { int widthPt; int heightPt; };
 PageSize writePdf(const QString &path, const Spec &spec, const Layout &layout);
+
+// One PDF with a page per label, each page sized to its own label. Returns
+// false if the file cannot be written.
+bool writePdfPages(const QString &path, const QList<Spec> &specs, const QList<Layout> &layouts);
 
 } // namespace ptouch

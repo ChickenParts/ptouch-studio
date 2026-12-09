@@ -29,4 +29,15 @@ QImage renderCode(CodeType type, const QString &data, QString *error = nullptr);
 // a two-colour tape; line art, logos and pictograms do.
 QImage loadPicture(const QString &path, QString *error = nullptr);
 
+// Same for picture bytes held in memory (e.g. embedded in a template). `format`
+// is a Qt image format such as "PNG" or "SVG"; empty lets Qt guess, which does
+// not work for SVG.
+QImage loadPictureData(const QByteArray &data, const QByteArray &format,
+                       QString *error = nullptr);
+
+// Qt image format and MIME type for a picture file name, by suffix.
+QByteArray pictureFormatFor(const QString &fileName);
+QString pictureMediaType(const QByteArray &format);
+QByteArray pictureFormatForMediaType(const QString &mediaType);
+
 } // namespace ptouch

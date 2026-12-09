@@ -138,17 +138,10 @@ QImage renderCode(CodeType type, const QString &data, QString *error)
     }
 }
 
-QImage loadPicture(const QString &path, QString *error)
-{
-    if (path.isEmpty())
-        return {};
-    QImage image(path);
-    if (image.isNull()) {
-        if (error)
-            *error = tr("cannot read %1").arg(QFileInfo(path).fileName());
-        return {};
-    }
+namespace {
 
+QImage toMonochromeSource(QImage image)
+{
     // Flatten transparency onto white first: a logo saved with an alpha channel
     // would otherwise turn into a solid black block on the tape.
     if (image.hasAlphaChannel()) {
@@ -160,6 +153,65 @@ QImage loadPicture(const QString &path, QString *error)
         image = flattened;
     }
     return image.convertToFormat(QImage::Format_Grayscale8);
+}
+
+} // namespace
+
+QImage loadPicture(const QString &path, QString *error)
+{
+    if (path.isEmpty())
+        return {};
+    const QImage image(path);
+    if (image.isNull()) {
+        if (error)
+            *error = tr("cannot read %1").arg(QFileInfo(path).fileName());
+        return {};
+    }
+    return toMonochromeSource(image);
+}
+
+QImage loadPictureData(const QByteArray &data, const QByteArray &format, QString *error)
+{
+    if (data.isEmpty())
+        return {};
+    const QImage image = QImage::fromData(data, format.isEmpty() ? nullptr : format.constData());
+    if (image.isNull()) {
+        if (error)
+            *error = tr("cannot read the embedded picture");
+        return {};
+    }
+    return toMonochromeSource(image);
+}
+
+QByteArray pictureFormatFor(const QString &fileName)
+{
+    const QString suffix = QFileInfo(fileName).suffix().toLower();
+    if (suffix == QStringLiteral("svg") || suffix == QStringLiteral("svgz")) return "SVG";
+    if (suffix == QStringLiteral("jpg") || suffix == QStringLiteral("jpeg")) return "JPEG";
+    if (suffix == QStringLiteral("png")) return "PNG";
+    if (suffix == QStringLiteral("gif")) return "GIF";
+    if (suffix == QStringLiteral("bmp")) return "BMP";
+    return {};
+}
+
+QString pictureMediaType(const QByteArray &format)
+{
+    if (format == "SVG")  return QStringLiteral("image/svg+xml");
+    if (format == "JPEG") return QStringLiteral("image/jpeg");
+    if (format == "PNG")  return QStringLiteral("image/png");
+    if (format == "GIF")  return QStringLiteral("image/gif");
+    if (format == "BMP")  return QStringLiteral("image/bmp");
+    return QStringLiteral("application/octet-stream");
+}
+
+QByteArray pictureFormatForMediaType(const QString &mediaType)
+{
+    if (mediaType == QStringLiteral("image/svg+xml")) return "SVG";
+    if (mediaType == QStringLiteral("image/jpeg"))    return "JPEG";
+    if (mediaType == QStringLiteral("image/png"))     return "PNG";
+    if (mediaType == QStringLiteral("image/gif"))     return "GIF";
+    if (mediaType == QStringLiteral("image/bmp"))     return "BMP";
+    return {};
 }
 
 } // namespace ptouch

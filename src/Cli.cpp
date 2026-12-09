@@ -8,9 +8,11 @@
 #include "Provision.h"
 #include "Sdp.h"
 #include "Status.h"
+#include "Template.h"
 #include "Version.h"
 
 #include <QCommandLineParser>
+#include <QDir>
 #include <QFile>
 #include <QApplication>
 #include <QPixmap>
@@ -297,6 +299,238 @@ int cmdPrint(const QStringList &args)
                  .arg(width, 0, 'g', 3)
                  .arg(layout.sizePt, 0, 'f', 1) << Qt::endl;
     return 0;
+}
+
+// Records for `render`: a JSON array of objects. Numbers and booleans are
+// turned into text; nested values are refused.
+bool readRecords(const QString &path, QList<Record> *records, QString *error)
+{
+    QFile file;
+    if (path == QStringLiteral("-")) {
+        if (!file.open(stdin, QIODevice::ReadOnly)) {
+            *error = QStringLiteral("cannot read standard input");
+            return false;
+        }
+    } else {
+        file.setFileName(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            *error = QStringLiteral("cannot read %1").arg(path);
+            return false;
+        }
+    }
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
+    if (!doc.isArray()) {
+        *error = QStringLiteral("%1: expected a JSON array of objects (%2)")
+                     .arg(path, parseError.errorString());
+        return false;
+    }
+    const QJsonArray array = doc.array();
+    for (int i = 0; i < array.size(); ++i) {
+        if (!array.at(i).isObject()) {
+            *error = QStringLiteral("record %1 is not an object").arg(i + 1);
+            return false;
+        }
+        Record r;
+        const QJsonObject o = array.at(i).toObject();
+        for (auto it = o.begin(); it != o.end(); ++it) {
+            const QJsonValue v = it.value();
+            if (v.isArray() || v.isObject()) {
+                *error = QStringLiteral("record %1, field %2: nested values are not supported")
+                             .arg(i + 1).arg(it.key());
+                return false;
+            }
+            r.insert(it.key(), v.isNull() ? QString() : v.toVariant().toString());
+        }
+        *records << r;
+    }
+    return true;
+}
+
+// Fills a template once per record and renders, exports or prints every
+// label. All records are checked before anything is written or printed, so a
+// typo in record 40 does not leave 39 labels behind.
+int cmdRender(const QStringList &args)
+{
+    QCommandLineParser p;
+    p.setApplicationDescription(QStringLiteral("Render or print labels from a template"));
+    p.addOption({{QStringLiteral("t"), QStringLiteral("template")},
+                 QStringLiteral("template file"), QStringLiteral("file")});
+    p.addOption({{QStringLiteral("r"), QStringLiteral("records")},
+                 QStringLiteral("JSON array of records, one label each (\"-\" = stdin)"),
+                 QStringLiteral("file")});
+    p.addOption({QStringLiteral("record"),
+                 QStringLiteral("one record as key=value; key=value (repeatable)"),
+                 QStringLiteral("fields")});
+    p.addOption({QStringLiteral("pdf"),
+                 QStringLiteral("write all labels into one PDF, a page per label"),
+                 QStringLiteral("file")});
+    p.addOption({QStringLiteral("png-dir"),
+                 QStringLiteral("write one greyscale PNG per label (as the printer sees it)"),
+                 QStringLiteral("dir")});
+    p.addOption({QStringLiteral("dpi"), QStringLiteral("PNG resolution (default 180)"),
+                 QStringLiteral("dpi"), QStringLiteral("180")});
+    p.addOption({QStringLiteral("model"),
+                 QStringLiteral("printer model, e.g. PT-D610BT (default: configured printer)"),
+                 QStringLiteral("name")});
+    p.addOption({QStringLiteral("print"), QStringLiteral("print every label")});
+    p.addOption({QStringLiteral("skip-tape-check"),
+                 QStringLiteral("print even if the loaded tape cannot be read")});
+    p.addOption({QStringLiteral("copies"), QStringLiteral("copies of each label when printing"),
+                 QStringLiteral("n"), QStringLiteral("1")});
+    p.addOption({QStringLiteral("json"), QStringLiteral("report as JSON")});
+    p.addHelpOption();
+    p.process(args);
+
+    if (!p.isSet(QStringLiteral("template"))) {
+        err() << QStringLiteral("No template given (--template).") << Qt::endl;
+        return 2;
+    }
+    if (!p.isSet(QStringLiteral("pdf")) && !p.isSet(QStringLiteral("png-dir"))
+        && !p.isSet(QStringLiteral("print"))) {
+        err() << QStringLiteral("Nothing to do: give --pdf, --png-dir or --print.") << Qt::endl;
+        return 2;
+    }
+
+    Template tpl;
+    QString error;
+    if (!loadTemplateFile(p.value(QStringLiteral("template")), &tpl, &error)) {
+        err() << error << Qt::endl;
+        return 1;
+    }
+
+    QList<Record> records;
+    if (p.isSet(QStringLiteral("records")) && !readRecords(p.value(QStringLiteral("records")),
+                                                           &records, &error)) {
+        err() << error << Qt::endl;
+        return 1;
+    }
+    for (const QString &r : p.values(QStringLiteral("record")))
+        records << parseRecordText(r);
+    const bool recordsGiven = p.isSet(QStringLiteral("records")) || p.isSet(QStringLiteral("record"));
+    if (recordsGiven && records.isEmpty()) {
+        // An empty batch must not quietly turn into the sample label.
+        err() << QStringLiteral("No records given — nothing rendered.") << Qt::endl;
+        return 1;
+    }
+    if (records.isEmpty())
+        records << tpl.sample;   // no records asked for: the template's own sample
+
+    const Config cfg = Config::load();
+    Spec base = tpl.spec;
+    base.model = p.isSet(QStringLiteral("model")) ? p.value(QStringLiteral("model")) : cfg.model;
+    base.copies = std::max(1, p.value(QStringLiteral("copies")).toInt());
+
+    QList<Spec> specs;
+    QList<Layout> layouts;
+    QStringList problems;
+    for (int i = 0; i < records.size(); ++i) {
+        Spec s;
+        if (!fillTemplate(base, records.at(i), &s, &error))
+            problems << QStringLiteral("record %1: %2").arg(i + 1).arg(error);
+        specs << s;
+        layouts << computeLayout(s);
+        // A logo that cannot be decoded or a code that cannot be encoded would
+        // otherwise leave a label without it — treat it like a missing field.
+        if (!layouts.last().artworkError.isEmpty())
+            problems << QStringLiteral("record %1: %2").arg(i + 1).arg(layouts.last().artworkError);
+        if (layouts.last().overflow)
+            problems << QStringLiteral("record %1: %2").arg(i + 1)
+                            .arg(layouts.last().warnings.join(QStringLiteral("; ")));
+    }
+    if (!problems.isEmpty()) {
+        for (const QString &problem : problems)
+            err() << problem << Qt::endl;
+        err() << QStringLiteral("Nothing rendered.") << Qt::endl;
+        return 1;
+    }
+
+    // The template fixes the tape width. Printing on other tape wastes it and
+    // gives a wrongly sized label, so check what is loaded before anything goes
+    // out. A mismatch always stops; an unreadable status stops unless the
+    // caller explicitly accepts that risk.
+    if (p.isSet(QStringLiteral("print"))) {
+        const Status s = queryStatusRetry(cfg.device, 2);
+        if (s.tapeMm > 0 && !qFuzzyCompare(double(s.tapeMm), base.tapeMm)) {
+            err() << QStringLiteral("The template is for %1 mm tape, but %2 mm is loaded. "
+                                    "Nothing printed.")
+                         .arg(base.tapeMm, 0, 'g', 3).arg(s.tapeMm) << Qt::endl;
+            return 1;
+        }
+        if (s.tapeMm <= 0 && !p.isSet(QStringLiteral("skip-tape-check"))) {
+            err() << QStringLiteral("Cannot read the loaded tape (%1). Nothing printed; "
+                                    "--skip-tape-check prints anyway.").arg(s.error) << Qt::endl;
+            return 1;
+        }
+    }
+
+    if (p.isSet(QStringLiteral("pdf"))
+        && !writePdfPages(p.value(QStringLiteral("pdf")), specs, layouts)) {
+        err() << QStringLiteral("cannot write %1").arg(p.value(QStringLiteral("pdf"))) << Qt::endl;
+        return 1;
+    }
+    QStringList pngs;
+    if (p.isSet(QStringLiteral("png-dir"))) {
+        const QDir dir(p.value(QStringLiteral("png-dir")));
+        if (!QDir().mkpath(dir.path())) {
+            err() << QStringLiteral("cannot create %1").arg(dir.path()) << Qt::endl;
+            return 1;
+        }
+        const int dpi = std::clamp(p.value(QStringLiteral("dpi")).toInt(), 72, 1200);
+        const int width = QString::number(specs.size()).size();
+        for (int i = 0; i < specs.size(); ++i) {
+            const QString file = dir.filePath(
+                QStringLiteral("label-%1.png").arg(i + 1, width, 10, QLatin1Char('0')));
+            if (!renderToImage(specs.at(i), layouts.at(i), dpi).save(file)) {
+                err() << QStringLiteral("cannot write %1").arg(file) << Qt::endl;
+                return 1;
+            }
+            pngs << file;
+        }
+    }
+
+    int failed = 0;
+    QJsonArray report;
+    for (int i = 0; i < specs.size(); ++i) {
+        QJsonObject o;
+        o[QStringLiteral("index")] = i + 1;
+        o[QStringLiteral("length_mm")] = qRound(layouts.at(i).lengthPt / PtPerMm * 10) / 10.0;
+        o[QStringLiteral("tape_mm")] = specs.at(i).tapeMm;
+        o[QStringLiteral("font_pt")] = qRound(layouts.at(i).sizePt * 10) / 10.0;
+        if (i < pngs.size())
+            o[QStringLiteral("png")] = pngs.at(i);
+        QJsonArray warnings;
+        for (const QString &w : layouts.at(i).warnings)
+            warnings.append(w);
+        o[QStringLiteral("warnings")] = warnings;
+        if (p.isSet(QStringLiteral("print"))) {
+            const PrintResult r = printAndWait(specs.at(i), layouts.at(i), cfg.printer);
+            o[QStringLiteral("printed")] = r.ok;
+            o[QStringLiteral("message")] = r.message;
+            if (!r.ok)
+                ++failed;
+        }
+        report.append(o);
+        if (!p.isSet(QStringLiteral("json")))
+            out() << QStringLiteral("%1/%2  %3 × %4 mm, font %5 pt%6")
+                         .arg(i + 1).arg(specs.size())
+                         .arg(layouts.at(i).lengthPt / PtPerMm, 0, 'f', 0)
+                         .arg(specs.at(i).tapeMm, 0, 'g', 3)
+                         .arg(layouts.at(i).sizePt, 0, 'f', 1)
+                         .arg(o.contains(QStringLiteral("message"))
+                                  ? QStringLiteral("  ") + o[QStringLiteral("message")].toString()
+                                  : QString())
+                  << Qt::endl;
+    }
+    if (p.isSet(QStringLiteral("json"))) {
+        QJsonObject root;
+        root[QStringLiteral("template")] = tpl.name;
+        root[QStringLiteral("labels")] = report;
+        if (p.isSet(QStringLiteral("pdf")))
+            root[QStringLiteral("pdf")] = p.value(QStringLiteral("pdf"));
+        out() << QJsonDocument(root).toJson(QJsonDocument::Indented);
+    }
+    return failed == 0 ? 0 : 1;
 }
 
 // "auto" (or nothing) → 0, which makes the system step ask the printer.
@@ -659,6 +893,7 @@ QString usage()
         "Usage:\n"
         "  ptouch-studio                     start the interface\n"
         "  ptouch-studio print \"text\" …      print a label\n"
+        "  ptouch-studio render -t file …    labels from a template, one per record\n"
         "  ptouch-studio status [--json]     loaded tape and readiness\n"
         "  ptouch-studio scan                look for P-touch devices\n"
         "  ptouch-studio reset               clear a pending error state\n"
@@ -678,6 +913,7 @@ int runCli(const QStringList &arguments)
 
     if (command == QStringLiteral("status"))       return cmdStatus(arguments.mid(1));
     if (command == QStringLiteral("print"))        return cmdPrint(arguments.mid(1));
+    if (command == QStringLiteral("render"))       return cmdRender(arguments.mid(1));
     if (command == QStringLiteral("check"))        return cmdCheck();
     if (command == QStringLiteral("channels"))     return cmdChannels(arguments.mid(1));
     if (command == QStringLiteral("scan"))         return cmdScan();
