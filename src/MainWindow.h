@@ -85,6 +85,9 @@ private:
     QList<Artwork> m_extraArtwork;
     QString m_templateName;
     QString dialogDir(const QString &sub) const;
+    void updateTemplateState();
+    QLabel *m_extraNote = nullptr;
+    QPushButton *m_extraRemove = nullptr;
     Layout m_layout;
 
     PreviewWidget *m_preview = nullptr;

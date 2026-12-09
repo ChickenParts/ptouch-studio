@@ -414,6 +414,24 @@ QWidget *MainWindow::buildControls()
     m_artworkSide->addItem(tr("Right"), int(Spec::Side::Right));
     connect(m_artworkSide, &QComboBox::currentIndexChanged, this, &MainWindow::refresh);
     artForm->addRow(tr("Side"), m_artworkSide);
+
+    // Elements a template file can hold beyond the one picture and one code
+    // edited above. They are kept and drawn as loaded; this row says so and
+    // offers to drop them.
+    auto *extraRow = new QHBoxLayout;
+    m_extraNote = new QLabel;
+    m_extraNote->setWordWrap(true);
+    m_extraRemove = new QPushButton(tr("Remove"));
+    connect(m_extraRemove, &QPushButton::clicked, this, [this] {
+        m_extraArtwork.clear();
+        updateTemplateState();
+        refresh();
+    });
+    extraRow->addWidget(m_extraNote, 1);
+    extraRow->addWidget(m_extraRemove);
+    artForm->addRow(extraRow);
+    m_extraNote->hide();
+    m_extraRemove->hide();
     v->addWidget(artGroup);
 
     auto *labelGroup = new QGroupBox(tr("Label"));
@@ -847,12 +865,36 @@ void MainWindow::applySpec(const Spec &spec)
     m_copies->setValue(spec.copies);
     m_artworkKind->setCurrentIndex(std::max(0, m_artworkKind->findData(int(spec.codeType))));
     m_artworkSide->setCurrentIndex(m_artworkSide->findData(int(spec.artworkSide)));
-    m_picturePath->setText(spec.picturePath);
+    // An embedded picture stays embedded: it is shown by name and kept until
+    // another picture is chosen. Every caller (template file, saved settings)
+    // goes through here, so none of them can drop it.
+    m_pictureData = spec.pictureData;
+    m_pictureFormat = spec.pictureFormat;
+    m_pictureName = spec.picturePath;
+    m_embeddedLabel = m_pictureData.isEmpty()
+                          ? QString()
+                          : tr("embedded: %1").arg(m_pictureName.isEmpty() ? tr("picture")
+                                                                           : m_pictureName);
+    m_picturePath->setText(m_pictureData.isEmpty() ? spec.picturePath : m_embeddedLabel);
+    m_extraArtwork = spec.extraArtwork;
     m_pictureSide->setCurrentIndex(m_pictureSide->findData(int(spec.pictureSide)));
     m_pictureScale->setValue(qRound(spec.pictureScale * 100));
     m_building = false;
+    updateTemplateState();
     refresh();
     updateStatusLabel();
+}
+
+void MainWindow::updateTemplateState()
+{
+    setWindowTitle(m_templateName.isEmpty()
+                       ? QStringLiteral(PTOUCH_APP_NAME)
+                       : QStringLiteral("%1 — %2").arg(m_templateName,
+                                                      QStringLiteral(PTOUCH_APP_NAME)));
+    const int extra = int(m_extraArtwork.size());
+    m_extraNote->setText(tr("+ %n further artwork element(s) from the template", nullptr, extra));
+    m_extraNote->setVisible(extra > 0);
+    m_extraRemove->setVisible(extra > 0);
 }
 
 void MainWindow::artworkKindChanged()
@@ -877,14 +919,11 @@ QString MainWindow::dialogDir(const QString &sub) const
 
 void MainWindow::saveTemplateFile()
 {
-    QString name = m_templateName;
-    if (name.isEmpty()) {
-        bool ok = false;
-        name = QInputDialog::getText(this, tr("Save template"), tr("Name:"),
-                                     QLineEdit::Normal, QString(), &ok).trimmed();
-        if (!ok || name.isEmpty())
-            return;
-    }
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, tr("Save template"), tr("Name:"),
+                                               QLineEdit::Normal, m_templateName, &ok).trimmed();
+    if (!ok || name.isEmpty())
+        return;
     QString fileName = name;
     fileName.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9._-]+")), QStringLiteral("-"));
     const QString path = QFileDialog::getSaveFileName(
@@ -904,6 +943,7 @@ void MainWindow::saveTemplateFile()
         return;
     }
     m_templateName = name;
+    updateTemplateState();
     statusBar()->showMessage(tr("Template \"%1\" saved to %2").arg(name, path), 6000);
 }
 
@@ -921,18 +961,8 @@ void MainWindow::openTemplateFile()
         return;
     }
     m_templateName = tpl.name;
-    m_extraArtwork = tpl.spec.extraArtwork;
-    m_pictureData = tpl.spec.pictureData;
-    m_pictureFormat = tpl.spec.pictureFormat;
-    m_pictureName = tpl.spec.picturePath;
-    m_embeddedLabel = m_pictureData.isEmpty()
-                          ? QString()
-                          : tr("embedded: %1").arg(m_pictureName.isEmpty() ? tr("picture")
-                                                                           : m_pictureName);
     Spec s = tpl.spec;
     s.model = m_config.model;
-    if (!m_pictureData.isEmpty())
-        s.picturePath = m_embeddedLabel;
     m_building = true;
     m_text->setPlainText(s.text);
     m_sample->setText(formatRecordText(tpl.sample));

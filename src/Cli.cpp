@@ -374,6 +374,8 @@ int cmdRender(const QStringList &args)
                  QStringLiteral("printer model, e.g. PT-D610BT (default: configured printer)"),
                  QStringLiteral("name")});
     p.addOption({QStringLiteral("print"), QStringLiteral("print every label")});
+    p.addOption({QStringLiteral("skip-tape-check"),
+                 QStringLiteral("print even if the loaded tape cannot be read")});
     p.addOption({QStringLiteral("copies"), QStringLiteral("copies of each label when printing"),
                  QStringLiteral("n"), QStringLiteral("1")});
     p.addOption({QStringLiteral("json"), QStringLiteral("report as JSON")});
@@ -441,6 +443,25 @@ int cmdRender(const QStringList &args)
             err() << problem << Qt::endl;
         err() << QStringLiteral("Nothing rendered.") << Qt::endl;
         return 1;
+    }
+
+    // The template fixes the tape width. Printing on other tape wastes it and
+    // gives a wrongly sized label, so check what is loaded before anything goes
+    // out. A mismatch always stops; an unreadable status stops unless the
+    // caller explicitly accepts that risk.
+    if (p.isSet(QStringLiteral("print"))) {
+        const Status s = queryStatusRetry(cfg.device, 2);
+        if (s.tapeMm > 0 && !qFuzzyCompare(double(s.tapeMm), base.tapeMm)) {
+            err() << QStringLiteral("The template is for %1 mm tape, but %2 mm is loaded. "
+                                    "Nothing printed.")
+                         .arg(base.tapeMm, 0, 'g', 3).arg(s.tapeMm) << Qt::endl;
+            return 1;
+        }
+        if (s.tapeMm <= 0 && !p.isSet(QStringLiteral("skip-tape-check"))) {
+            err() << QStringLiteral("Cannot read the loaded tape (%1). Nothing printed; "
+                                    "--skip-tape-check prints anyway.").arg(s.error) << Qt::endl;
+            return 1;
+        }
     }
 
     if (p.isSet(QStringLiteral("pdf"))
