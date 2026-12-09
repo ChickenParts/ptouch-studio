@@ -173,7 +173,10 @@ int cmdPrint(const QStringList &args)
         spec.codeData = p.value(QStringLiteral("barcode"));
     }
     if (p.isSet(QStringLiteral("artwork-right")))
+    {
         spec.artworkSide = Spec::Side::Right;
+        spec.pictureSide = Spec::Side::Right;
+    }
 
     if (p.isSet(QStringLiteral("size"))) {
         spec.autoSize = false;

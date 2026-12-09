@@ -318,35 +318,47 @@ QWidget *MainWindow::buildControls()
     textLayout->addLayout(form);
     v->addWidget(textGroup);
 
-    auto *artGroup = new QGroupBox(tr("Picture or code"));
+    auto *artGroup = new QGroupBox(tr("Picture and code"));
     auto *artForm = new QFormLayout(artGroup);
+
+    // The picture (e.g. a logo) and the code are independent: a label can carry
+    // both, each on its own side.
+    auto *picRow = new QHBoxLayout;
+    m_picturePath = new QLineEdit;
+    m_picturePath->setPlaceholderText(tr("no picture"));
+    m_picturePath->setClearButtonEnabled(true);
+    connect(m_picturePath, &QLineEdit::textChanged, this, &MainWindow::refresh);
+    m_artworkBrowse = new QPushButton(tr("Choose …"));
+    connect(m_artworkBrowse, &QPushButton::clicked, this, &MainWindow::chooseArtwork);
+    m_pictureSide = new QComboBox;
+    m_pictureSide->addItem(tr("Left"), int(Spec::Side::Left));
+    m_pictureSide->addItem(tr("Right"), int(Spec::Side::Right));
+    connect(m_pictureSide, &QComboBox::currentIndexChanged, this, &MainWindow::refresh);
+    picRow->addWidget(m_picturePath, 1);
+    picRow->addWidget(m_artworkBrowse);
+    picRow->addWidget(m_pictureSide);
+    artForm->addRow(tr("Picture"), picRow);
 
     m_artworkKind = new QComboBox;
     m_artworkKind->addItem(tr("none"), int(CodeType::None));
-    m_artworkKind->addItem(tr("Picture …"), -1);          // -1 marks the file case
     m_artworkKind->addItem(tr("QR code"), int(CodeType::Qr));
     m_artworkKind->addItem(tr("Barcode (Code 128)"), int(CodeType::Code128));
     if (!qrAvailable())
-        m_artworkKind->removeItem(2);   // built without libqrencode
+        m_artworkKind->removeItem(1);   // built without libqrencode
     connect(m_artworkKind, &QComboBox::currentIndexChanged,
             this, &MainWindow::artworkKindChanged);
-    artForm->addRow(tr("Kind"), m_artworkKind);
+    artForm->addRow(tr("Code"), m_artworkKind);
 
-    auto *artRow = new QHBoxLayout;
     m_artworkData = new QLineEdit;
     m_artworkData->setPlaceholderText(tr("content of the code"));
-    m_artworkBrowse = new QPushButton(tr("Choose …"));
     connect(m_artworkData, &QLineEdit::textChanged, this, &MainWindow::refresh);
-    connect(m_artworkBrowse, &QPushButton::clicked, this, &MainWindow::chooseArtwork);
-    artRow->addWidget(m_artworkData, 1);
-    artRow->addWidget(m_artworkBrowse);
-    artForm->addRow(tr("Content"), artRow);
+    artForm->addRow(tr("Content"), m_artworkData);
 
     m_artworkSide = new QComboBox;
     m_artworkSide->addItem(tr("Left"), int(Spec::Side::Left));
     m_artworkSide->addItem(tr("Right"), int(Spec::Side::Right));
     connect(m_artworkSide, &QComboBox::currentIndexChanged, this, &MainWindow::refresh);
-    artForm->addRow(tr("Side"), m_artworkSide);
+    artForm->addRow(tr("Code side"), m_artworkSide);
     v->addWidget(artGroup);
 
     auto *labelGroup = new QGroupBox(tr("Label"));
@@ -412,10 +424,10 @@ Spec MainWindow::collectSpec() const
     s.copies = m_copies->value();
     s.model = m_config.model;   // decides how much of the tape the head reaches
 
+    s.picturePath = m_picturePath->text().trimmed();
+    s.pictureSide = Spec::Side(m_pictureSide->currentData().toInt());
     const int kind = m_artworkKind->currentData().toInt();
-    if (kind == -1)
-        s.picturePath = m_artworkData->text();
-    else if (kind != int(CodeType::None)) {
+    if (kind != int(CodeType::None)) {
         s.codeType = CodeType(kind);
         s.codeData = m_artworkData->text();
     }
@@ -671,6 +683,7 @@ void MainWindow::saveTemplate()
     settings.setValue(QStringLiteral("copies"), s.copies);
     settings.setValue(QStringLiteral("codeType"), int(s.codeType));
     settings.setValue(QStringLiteral("artworkSide"), int(s.artworkSide));
+    settings.setValue(QStringLiteral("pictureSide"), int(s.pictureSide));
     statusBar()->showMessage(tr("Template \"%1\" saved.").arg(name), 5000);
 }
 
@@ -704,6 +717,8 @@ void MainWindow::loadTemplate()
                                          int(s.codeType)).toInt());
     s.artworkSide = Spec::Side(settings.value(QStringLiteral("artworkSide"),
                                               int(s.artworkSide)).toInt());
+    s.pictureSide = Spec::Side(settings.value(QStringLiteral("pictureSide"),
+                                              int(s.pictureSide)).toInt());
     applySpec(s);
     statusBar()->showMessage(tr("Template \"%1\" loaded.").arg(name), 5000);
 }
@@ -750,6 +765,8 @@ void MainWindow::applySpec(const Spec &spec)
     m_copies->setValue(spec.copies);
     m_artworkKind->setCurrentIndex(std::max(0, m_artworkKind->findData(int(spec.codeType))));
     m_artworkSide->setCurrentIndex(m_artworkSide->findData(int(spec.artworkSide)));
+    m_picturePath->setText(spec.picturePath);
+    m_pictureSide->setCurrentIndex(m_pictureSide->findData(int(spec.pictureSide)));
     m_building = false;
     refresh();
     updateStatusLabel();
@@ -757,16 +774,9 @@ void MainWindow::applySpec(const Spec &spec)
 
 void MainWindow::artworkKindChanged()
 {
-    const int kind = m_artworkKind->currentData().toInt();
-    const bool isPicture = kind == -1;
-    const bool none = kind == int(CodeType::None);
-    m_artworkBrowse->setVisible(isPicture);
+    const bool none = m_artworkKind->currentData().toInt() == int(CodeType::None);
     m_artworkData->setEnabled(!none);
-    m_artworkData->setPlaceholderText(isPicture ? tr("path to the picture")
-                                                : tr("content of the code"));
     m_artworkSide->setEnabled(!none);
-    if (isPicture && m_artworkData->text().isEmpty())
-        chooseArtwork();
     refresh();
 }
 
@@ -776,7 +786,7 @@ void MainWindow::chooseArtwork()
         this, tr("Choose a picture"), QDir::homePath(),
         tr("Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.svg)"));
     if (!path.isEmpty()) {
-        m_artworkData->setText(path);
+        m_picturePath->setText(path);
         refresh();
     }
 }

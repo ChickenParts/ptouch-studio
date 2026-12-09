@@ -59,6 +59,20 @@ constexpr int DefaultDpi = 180;
 
 enum class Align { Left, Center, Right };
 
+// Which end of the label an artwork element is packed against.
+enum class ArtSide { Left, Right };
+
+// One artwork element beside the text: an imported picture or a code. A label
+// can carry several (e.g. a logo and a QR code); elements on the same side are
+// packed outward-in in list order, each separated by the side margin.
+struct Artwork {
+    QString picturePath;              // set for a picture …
+    CodeType codeType = CodeType::None; // … or a code type with data
+    QString codeData;
+    ArtSide side = ArtSide::Left;
+    bool isEmpty() const { return picturePath.isEmpty() && codeType == CodeType::None; }
+};
+
 struct Spec {
     QString text = QStringLiteral("Example");
     double tapeMm = 12.0;
@@ -78,13 +92,20 @@ struct Spec {
     int copies = 1;
     QString model;     // empty means "assume a 128 dot, 180 dpi head"
 
-    // Optional artwork beside the text: an imported picture or a code. Both are
-    // scaled to the printable height and placed on the chosen side.
-    enum class Side { Left, Right };
+    // Optional artwork beside the text. The single picture/code fields are the
+    // original interface and remain supported; when both a picture and a code
+    // are set, both are drawn (picture outermost). `extraArtwork` adds further
+    // independent elements. Everything is scaled to the printable height.
+    using Side = ArtSide;
     QString picturePath;
     CodeType codeType = CodeType::None;
     QString codeData;
-    Side artworkSide = Side::Left;
+    Side artworkSide = Side::Left;    // side of the code
+    Side pictureSide = Side::Left;    // side of the picture
+    QList<Artwork> extraArtwork;
+
+    // All artwork elements in drawing order: picture, code, then extraArtwork.
+    QList<Artwork> artworkItems() const;
     bool rotated = false;   // text and artwork turned 90°, for wide tape
 
     QStringList lines() const;
@@ -99,10 +120,19 @@ struct Spec {
     double headPt() const;   // width of the print head
 };
 
+// An artwork element after layout: monochrome image plus the length it takes.
+struct PlacedArtwork {
+    QImage image;
+    double width = 0;          // along the tape, in points
+    ArtSide side = ArtSide::Left;
+};
+
 struct Layout {
     QFont font;
-    QImage artwork;        // picture or code, already monochrome
-    double artworkWidth = 0;   // space it occupies, in points
+    QList<PlacedArtwork> artworks;   // every element, in drawing order
+    QImage artwork;        // first element (kept for existing callers)
+    double artworkWidth = 0;   // width of the first element, in points
+    double artworkSpace = 0;   // total length taken by all elements incl. gaps
     QString artworkError;
     double sizePt = 0;
     double lengthPt = 0;

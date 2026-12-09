@@ -136,6 +136,20 @@ double Spec::pagePt() const
     return std::min(tapePt(), headPt());
 }
 
+QList<Artwork> Spec::artworkItems() const
+{
+    QList<Artwork> items;
+    if (!picturePath.isEmpty())
+        items << Artwork{picturePath, CodeType::None, QString(), pictureSide};
+    if (codeType != CodeType::None)
+        items << Artwork{QString(), codeType, codeData, artworkSide};
+    for (const Artwork &a : extraArtwork) {
+        if (!a.isEmpty())
+            items << a;
+    }
+    return items;
+}
+
 QFont buildFont(const Spec &spec, double sizePt)
 {
     QFont f;
@@ -246,47 +260,59 @@ Layout computeLayout(const Spec &spec)
 
     // Artwork first: it takes its share of the length, and the text has to make
     // do with the rest.
-    if (!spec.picturePath.isEmpty())
-        layout.artwork = loadPicture(spec.picturePath, &layout.artworkError);
-    else if (spec.codeType != CodeType::None)
-        layout.artwork = renderCode(spec.codeType, spec.codeData, &layout.artworkError);
+    QStringList errors;
+    for (const Artwork &item : spec.artworkItems()) {
+        QString error;
+        const QImage image = item.picturePath.isEmpty()
+                                 ? renderCode(item.codeType, item.codeData, &error)
+                                 : loadPicture(item.picturePath, &error);
+        if (!error.isEmpty())
+            errors << error;
+        if (image.isNull())
+            continue;
 
-    if (!layout.artwork.isNull()) {
-        const double aspect = double(layout.artwork.width())
-                              / std::max(1, layout.artwork.height());
+        PlacedArtwork placed;
+        placed.image = image;
+        placed.side = item.side;
+        const double aspect = double(image.width()) / std::max(1, image.height());
 
-        if (layout.artwork.height() == 1) {
+        if (image.height() == 1) {
             // A barcode is one pixel per module. Its width must follow from the
             // module width, not from the space available: squeezed below roughly
             // a quarter millimetre per bar, no scanner reads it. Two printer dots
             // give 0.28 mm at 180 dpi, which is the practical minimum.
             const double dotsPerModule = 2.0;
-            layout.artworkWidth = layout.artwork.width() * dotsPerModule / HeadDpiDefault * 72.0;
-            const double moduleMm = layout.artworkWidth / layout.artwork.width() / PtPerMm;
+            placed.width = image.width() * dotsPerModule / HeadDpiDefault * 72.0;
+            const double moduleMm = placed.width / image.width() / PtPerMm;
             if (moduleMm < 0.25) {
                 layout.warnings << QCoreApplication::translate("Label",
                                     "barcode bars are %1 mm wide — most scanners need 0.25 mm")
                                        .arg(moduleMm, 0, 'f', 2);
             }
         } else {
-            layout.artworkWidth = safeHeight * aspect;
+            placed.width = safeHeight * aspect;
             // Same concern for QR: below about 0.4 mm per module reading gets
             // unreliable, and on narrow tape that happens quickly.
-            const double moduleMm = safeHeight / layout.artwork.height() / PtPerMm;
-            if (spec.codeType == CodeType::Qr && moduleMm < 0.4) {
+            const double moduleMm = safeHeight / image.height() / PtPerMm;
+            if (item.codeType == CodeType::Qr && moduleMm < 0.4) {
                 layout.warnings << QCoreApplication::translate("Label",
                                     "QR modules are %1 mm — use wider tape or less content")
                                        .arg(moduleMm, 0, 'f', 2);
             }
         }
-        layout.artworkWidth = std::max(layout.artworkWidth, 3.0);
+        placed.width = std::max(placed.width, 3.0);
+        layout.artworkSpace += placed.width + margin;
+        layout.artworks << placed;
     }
+    if (!layout.artworks.isEmpty()) {
+        layout.artwork = layout.artworks.first().image;
+        layout.artworkWidth = layout.artworks.first().width;
+    }
+    layout.artworkError = errors.join(QStringLiteral("; "));
     if (!layout.artworkError.isEmpty())
         layout.warnings << layout.artworkError;
 
-    const double artworkSpace = layout.artwork.isNull()
-                                    ? 0.0
-                                    : layout.artworkWidth + margin;
+    const double artworkSpace = layout.artworkSpace;
 
     double size = spec.sizePt;
 
@@ -349,28 +375,26 @@ void render(QPainter &painter, const Spec &spec, const Layout &layout)
 
     painter.setPen(QPen(Qt::black));
 
-    // Artwork sits on its side of the label, vertically centred in the strip the
-    // head can reach; the text keeps the remaining width.
+    // Artwork elements are packed against their side of the label, outermost
+    // first, vertically centred in the strip the head can reach; the text keeps
+    // the width that remains between them.
     double textLeft = margin;
     double textRight = layout.lengthPt - margin;
-    if (!layout.artwork.isNull()) {
-        const double aspect = double(layout.artwork.width())
-                              / std::max(1, layout.artwork.height());
-        const double height = layout.artwork.height() == 1
+    for (const PlacedArtwork &art : layout.artworks) {
+        const double aspect = double(art.image.width()) / std::max(1, art.image.height());
+        const double height = art.image.height() == 1
                                   ? spec.printablePt() * 0.75
-                                  : std::min(spec.printablePt(), layout.artworkWidth / aspect);
-        const double width = layout.artworkWidth;
+                                  : std::min(spec.printablePt(), art.width / aspect);
+        const double width = art.width;
         const double y = safeTop + (spec.printablePt() - height) / 2;
-        const double x = spec.artworkSide == Spec::Side::Left
-                             ? margin
-                             : layout.lengthPt - margin - width;
+        const double x = art.side == ArtSide::Left ? textLeft : textRight - width;
 
         painter.save();
-        painter.setRenderHint(QPainter::SmoothPixmapTransform, layout.artwork.height() > 1);
-        painter.drawImage(QRectF(x, y, width, height), layout.artwork);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, art.image.height() > 1);
+        painter.drawImage(QRectF(x, y, width, height), art.image);
         painter.restore();
 
-        if (spec.artworkSide == Spec::Side::Left)
+        if (art.side == ArtSide::Left)
             textLeft += width + margin;
         else
             textRight -= width + margin;

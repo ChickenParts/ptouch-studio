@@ -264,6 +264,59 @@ void testArtwork()
     }
 }
 
+void testLogoAndQr(const QString &workDir)
+{
+    // A logo and a QR code are independent elements and both land on the label.
+    if (!qrAvailable()) {
+        std::printf("skipped: built without libqrencode\n");
+        return;
+    }
+    QImage logo(64, 64, QImage::Format_RGB32);
+    logo.fill(Qt::black);
+    const QString logoPath = workDir + QStringLiteral("/logo.png");
+    logo.save(logoPath);
+
+    Spec qrOnly;
+    qrOnly.tapeMm = 24.0;
+    qrOnly.text = QStringLiteral("TUB-0027");
+    qrOnly.codeType = CodeType::Qr;
+    qrOnly.codeData = QStringLiteral("stocker:container:TUB-0027");
+    const Layout lq = computeLayout(qrOnly);
+
+    Spec both = qrOnly;
+    both.picturePath = logoPath;
+    const Layout lb = computeLayout(both);
+    check(lb.artworks.size() == 2, "picture and QR code are both laid out");
+    check(lb.lengthPt > lq.lengthPt + lb.artworks.at(0).width,
+          "label grew to hold the logo as well as the QR code");
+
+    // Logo left, QR right, via an extra element: ink at both ends, text between.
+    Spec split = qrOnly;
+    split.codeType = CodeType::None;
+    split.picturePath = logoPath;
+    split.extraArtwork << Artwork{QString(), CodeType::Qr,
+                                  QStringLiteral("stocker:container:TUB-0027"), ArtSide::Right};
+    const Layout ls = computeLayout(split);
+    check(ls.artworks.size() == 2 && ls.artworks.at(1).side == ArtSide::Right,
+          "extra QR element is placed on the right");
+    const QImage img = renderToImage(split, ls, 180);
+    auto inkInColumns = [&img](int from, int to) {
+        for (int x = std::max(0, from); x < std::min(img.width(), to); ++x)
+            for (int y = 0; y < img.height(); ++y)
+                if (qGray(img.pixel(x, y)) < 64)
+                    return true;
+        return false;
+    };
+    const double dotsPerPt = 180 / 72.0;
+    const int m = int(split.marginMm * PtPerMm * dotsPerPt);
+    const int logoW = int(ls.artworks.at(0).width * dotsPerPt);
+    const int qrW = int(ls.artworks.at(1).width * dotsPerPt);
+    check(inkInColumns(m + 2, m + logoW - 2), "logo is drawn at the left end");
+    check(inkInColumns(img.width() - m - qrW + 2, img.width() - m - 2),
+          "QR code is drawn at the right end");
+    check(renderCode(CodeType::Qr, QStringLiteral("x")).isNull() == false, "QR encoder works");
+}
+
 void testStatusDecoding()
 {
     QByteArray frame(StatusLength, '\0');
@@ -420,6 +473,7 @@ int main(int argc, char *argv[])
     testPdfGeometry(dir.path());
     testGlyphDetection();
     testArtwork();
+    testLogoAndQr(dir.path());
     testStatusDecoding();
     testSdpChannel();
     testOpenTimeout(dir.path());
