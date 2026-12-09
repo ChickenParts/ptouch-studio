@@ -5,6 +5,7 @@
 #include <QFontMetricsF>
 #include <QHash>
 #include <QRawFont>
+#include <QRegularExpression>
 #include <QMarginsF>
 #include <QPageLayout>
 #include <QPageSize>
@@ -102,6 +103,14 @@ QStringList Spec::lines() const
     return l;
 }
 
+double Spec::lineScale(int line) const
+{
+    if (lineScales.isEmpty())
+        return 1.0;
+    const double v = lineScales.at(std::min<qsizetype>(line, lineScales.size() - 1));
+    return std::clamp(v, 0.05, 1.0);
+}
+
 double Spec::tapePt() const
 {
     const Tape *t = tapeFor(tapeMm);
@@ -134,6 +143,42 @@ double Spec::headPt() const
 double Spec::pagePt() const
 {
     return std::min(tapePt(), headPt());
+}
+
+QList<Artwork> Spec::artworkItems() const
+{
+    QList<Artwork> items;
+    if (!picturePath.isEmpty())
+        items << Artwork{picturePath, CodeType::None, QString(), pictureSide,
+                         std::clamp(pictureScale, 0.1, 1.0)};
+    if (codeType != CodeType::None)
+        items << Artwork{QString(), codeType, codeData, artworkSide};
+    for (const Artwork &a : extraArtwork) {
+        if (!a.isEmpty())
+            items << a;
+    }
+    return items;
+}
+
+QList<double> parseLineScales(const QString &text)
+{
+    QList<double> scales;
+    static const QRegularExpression separators(QStringLiteral("[,;\\s%]+"));
+    for (const QString &part : text.split(separators, Qt::SkipEmptyParts)) {
+        bool ok = false;
+        const double percent = part.toDouble(&ok);
+        if (ok && percent > 0)
+            scales << std::clamp(percent / 100.0, 0.05, 1.0);
+    }
+    return scales;
+}
+
+QString formatLineScales(const QList<double> &scales)
+{
+    QStringList parts;
+    for (double s : scales)
+        parts << QString::number(qRound(s * 100));
+    return parts.join(QStringLiteral(", "));
 }
 
 QFont buildFont(const Spec &spec, double sizePt)
@@ -195,24 +240,75 @@ struct Measurement {
     double inkTop = 0;      // relative to the first baseline
     double textWidth = 0;
     QList<double> widths;
+    QList<double> offsets;  // baseline of each line below the first one
 };
+
+// renderCode() surrounds a QR code with the four-module quiet zone the standard
+// asks for. Blank tape the head cannot reach and the side margin already give
+// clearance, so only the part of the quiet zone that the surroundings do not
+// cover is kept; the code itself grows accordingly. On narrow tape, where the
+// unprintable edge is thin, or a frame runs along the strip, the full quiet
+// zone stays.
+QImage trimQrQuietZone(const QImage &image, const Spec &spec, double marginPt)
+{
+    const int modules = image.height() - 2 * QrQuietModules;
+    // A frame is drawn on the edge of the printable strip, so with a frame
+    // there is no blank tape next to the code: keep the full quiet zone.
+    const double clearancePt = spec.frame
+                                   ? 0.0
+                                   : std::min((spec.tapePt() - spec.printablePt()) / 2, marginPt);
+    int keep = QrQuietModules;
+    for (int q = 0; q <= QrQuietModules; ++q) {
+        const double modulePt = spec.printablePt() / (modules + 2 * q);
+        if (clearancePt + 1e-6 >= (QrQuietModules - q) * modulePt) {
+            keep = q;
+            break;
+        }
+    }
+    const int cut = QrQuietModules - keep;
+    return image.copy(cut, cut, image.width() - 2 * cut, image.height() - 2 * cut);
+}
 
 Measurement measure(const Spec &spec, double sizePt)
 {
     const QStringList lines = spec.lines();
-    const QFontMetricsF fm(buildFont(spec, sizePt));
     const double u = UnitsPerPt;
 
     Measurement m;
-    m.lineHeight = fm.height() / u * spec.lineSpacing;
+    // Each line may have its own size. The step from one baseline to the next
+    // is the previous line's descent plus this line's ascent, times the line
+    // spacing — for equal sizes that is the familiar font height × spacing.
+    double offset = 0, prevDescent = 0;
+    QList<QFontMetricsF> metrics;
+    for (int i = 0; i < lines.size(); ++i) {
+        metrics << QFontMetricsF(buildFont(spec, sizePt * spec.lineScale(i)));
+        if (i > 0)
+            offset += (prevDescent + metrics.last().ascent()) / u * spec.lineSpacing;
+        m.offsets << offset;
+        prevDescent = metrics.last().descent();
+    }
+    m.lineHeight = metrics.first().height() / u * spec.lineSpacing;
+
+    // Blank lines carry no ink. A blank line at the start or end (typically a
+    // stray trailing newline) must not count towards the ink box, or the visible
+    // text is shrunk and pushed off-centre. Blank lines between text still take
+    // their place through the line offsets. Only an all-blank text falls back to
+    // font metrics.
+    bool anyInk = false;
+    for (const QString &line : lines)
+        anyInk = anyInk || !line.trimmed().isEmpty();
 
     double top = 0, bottom = 0;
     bool first = true;
     for (int i = 0; i < lines.size(); ++i) {
         const QString &line = lines.at(i);
+        const QFontMetricsF &fm = metrics.at(i);
         const double advance = fm.horizontalAdvance(line) / u;
         m.widths << advance;
         m.textWidth = std::max(m.textWidth, advance);
+
+        if (anyInk && line.trimmed().isEmpty())
+            continue;
 
         double lineTop, lineBottom;
         const QRectF tight = line.trimmed().isEmpty() ? QRectF() : fm.tightBoundingRect(line);
@@ -223,8 +319,8 @@ Measurement measure(const Spec &spec, double sizePt)
             lineTop = tight.top() / u;
             lineBottom = tight.bottom() / u;
         }
-        lineTop += i * m.lineHeight;
-        lineBottom += i * m.lineHeight;
+        lineTop += m.offsets.at(i);
+        lineBottom += m.offsets.at(i);
 
         top = first ? lineTop : std::min(top, lineTop);
         bottom = first ? lineBottom : std::max(bottom, lineBottom);
@@ -246,47 +342,62 @@ Layout computeLayout(const Spec &spec)
 
     // Artwork first: it takes its share of the length, and the text has to make
     // do with the rest.
-    if (!spec.picturePath.isEmpty())
-        layout.artwork = loadPicture(spec.picturePath, &layout.artworkError);
-    else if (spec.codeType != CodeType::None)
-        layout.artwork = renderCode(spec.codeType, spec.codeData, &layout.artworkError);
+    QStringList errors;
+    for (const Artwork &item : spec.artworkItems()) {
+        QString error;
+        const QImage image = item.picturePath.isEmpty()
+                                 ? renderCode(item.codeType, item.codeData, &error)
+                                 : loadPicture(item.picturePath, &error);
+        if (!error.isEmpty())
+            errors << error;
+        if (image.isNull())
+            continue;
 
-    if (!layout.artwork.isNull()) {
-        const double aspect = double(layout.artwork.width())
-                              / std::max(1, layout.artwork.height());
+        PlacedArtwork placed;
+        placed.image = image;
+        if (item.codeType == CodeType::Qr && image.height() > 2 * QrQuietModules)
+            placed.image = trimQrQuietZone(image, spec, margin);
+        placed.side = item.side;
+        const double aspect = double(placed.image.width()) / std::max(1, placed.image.height());
 
-        if (layout.artwork.height() == 1) {
+        if (placed.image.height() == 1) {
             // A barcode is one pixel per module. Its width must follow from the
             // module width, not from the space available: squeezed below roughly
             // a quarter millimetre per bar, no scanner reads it. Two printer dots
             // give 0.28 mm at 180 dpi, which is the practical minimum.
             const double dotsPerModule = 2.0;
-            layout.artworkWidth = layout.artwork.width() * dotsPerModule / HeadDpiDefault * 72.0;
-            const double moduleMm = layout.artworkWidth / layout.artwork.width() / PtPerMm;
+            placed.width = placed.image.width() * dotsPerModule / HeadDpiDefault * 72.0;
+            const double moduleMm = placed.width / placed.image.width() / PtPerMm;
             if (moduleMm < 0.25) {
                 layout.warnings << QCoreApplication::translate("Label",
                                     "barcode bars are %1 mm wide — most scanners need 0.25 mm")
                                        .arg(moduleMm, 0, 'f', 2);
             }
         } else {
-            layout.artworkWidth = safeHeight * aspect;
+            const double height = safeHeight * std::clamp(item.scale, 0.1, 1.0);
+            placed.width = height * aspect;
             // Same concern for QR: below about 0.4 mm per module reading gets
             // unreliable, and on narrow tape that happens quickly.
-            const double moduleMm = safeHeight / layout.artwork.height() / PtPerMm;
-            if (spec.codeType == CodeType::Qr && moduleMm < 0.4) {
+            const double moduleMm = height / placed.image.height() / PtPerMm;
+            if (item.codeType == CodeType::Qr && moduleMm < 0.4) {
                 layout.warnings << QCoreApplication::translate("Label",
                                     "QR modules are %1 mm — use wider tape or less content")
                                        .arg(moduleMm, 0, 'f', 2);
             }
         }
-        layout.artworkWidth = std::max(layout.artworkWidth, 3.0);
+        placed.width = std::max(placed.width, 3.0);
+        layout.artworkSpace += placed.width + margin;
+        layout.artworks << placed;
     }
+    if (!layout.artworks.isEmpty()) {
+        layout.artwork = layout.artworks.first().image;
+        layout.artworkWidth = layout.artworks.first().width;
+    }
+    layout.artworkError = errors.join(QStringLiteral("; "));
     if (!layout.artworkError.isEmpty())
         layout.warnings << layout.artworkError;
 
-    const double artworkSpace = layout.artwork.isNull()
-                                    ? 0.0
-                                    : layout.artworkWidth + margin;
+    const double artworkSpace = layout.artworkSpace;
 
     double size = spec.sizePt;
 
@@ -328,17 +439,25 @@ Layout computeLayout(const Spec &spec)
                                     0, 'f', 0);
     }
 
-    // Centre the ink inside the printable strip, not on the tape as a whole.
+    // Place the ink inside the printable strip, not on the tape as a whole.
     const double safeTop = (spec.pagePt() - safeHeight) / 2;
+    double inkOffset = (safeHeight - m.inkHeight) / 2;
+    if (spec.valign == VAlign::Top)
+        inkOffset = 0;
+    else if (spec.valign == VAlign::Bottom)
+        inkOffset = safeHeight - m.inkHeight;
 
     layout.font = buildFont(spec, size);
     layout.sizePt = size;
     layout.lengthPt = length;
     layout.lineHeight = m.lineHeight;
     layout.inkHeight = m.inkHeight;
-    layout.firstBaseline = safeTop + (safeHeight - m.inkHeight) / 2 - m.inkTop;
+    layout.firstBaseline = safeTop + inkOffset - m.inkTop;
     layout.textWidth = m.textWidth;
     layout.lineWidths = m.widths;
+    layout.lineOffsets = m.offsets;
+    for (int i = 0; i < m.widths.size(); ++i)
+        layout.lineFonts << buildFont(spec, size * spec.lineScale(i));
     return layout;
 }
 
@@ -349,28 +468,26 @@ void render(QPainter &painter, const Spec &spec, const Layout &layout)
 
     painter.setPen(QPen(Qt::black));
 
-    // Artwork sits on its side of the label, vertically centred in the strip the
-    // head can reach; the text keeps the remaining width.
+    // Artwork elements are packed against their side of the label, outermost
+    // first, vertically centred in the strip the head can reach; the text keeps
+    // the width that remains between them.
     double textLeft = margin;
     double textRight = layout.lengthPt - margin;
-    if (!layout.artwork.isNull()) {
-        const double aspect = double(layout.artwork.width())
-                              / std::max(1, layout.artwork.height());
-        const double height = layout.artwork.height() == 1
+    for (const PlacedArtwork &art : layout.artworks) {
+        const double aspect = double(art.image.width()) / std::max(1, art.image.height());
+        const double height = art.image.height() == 1
                                   ? spec.printablePt() * 0.75
-                                  : std::min(spec.printablePt(), layout.artworkWidth / aspect);
-        const double width = layout.artworkWidth;
+                                  : std::min(spec.printablePt(), art.width / aspect);
+        const double width = art.width;
         const double y = safeTop + (spec.printablePt() - height) / 2;
-        const double x = spec.artworkSide == Spec::Side::Left
-                             ? margin
-                             : layout.lengthPt - margin - width;
+        const double x = art.side == ArtSide::Left ? textLeft : textRight - width;
 
         painter.save();
-        painter.setRenderHint(QPainter::SmoothPixmapTransform, layout.artwork.height() > 1);
-        painter.drawImage(QRectF(x, y, width, height), layout.artwork);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, art.image.height() > 1);
+        painter.drawImage(QRectF(x, y, width, height), art.image);
         painter.restore();
 
-        if (spec.artworkSide == Spec::Side::Left)
+        if (art.side == ArtSide::Left)
             textLeft += width + margin;
         else
             textRight -= width + margin;
@@ -391,11 +508,12 @@ void render(QPainter &painter, const Spec &spec, const Layout &layout)
     // the text output to keep one unit at 1/10 pt.
     painter.save();
     painter.scale(1.0 / UnitsPerPt, 1.0 / UnitsPerPt);
-    painter.setFont(layout.font);
-
-    double y = layout.firstBaseline;
     const QStringList lines = spec.lines();
     for (int i = 0; i < lines.size(); ++i) {
+        painter.setFont(i < layout.lineFonts.size() ? layout.lineFonts.at(i) : layout.font);
+        const double y = layout.firstBaseline
+                         + (i < layout.lineOffsets.size() ? layout.lineOffsets.at(i)
+                                                          : i * layout.lineHeight);
         const double w = i < layout.lineWidths.size() ? layout.lineWidths.at(i) : 0.0;
         double x;
         switch (spec.align) {
@@ -404,7 +522,6 @@ void render(QPainter &painter, const Spec &spec, const Layout &layout)
         default:           x = textLeft + (textRight - textLeft - w) / 2; break;
         }
         painter.drawText(QPointF(x * UnitsPerPt, y * UnitsPerPt), lines.at(i));
-        y += layout.lineHeight;
     }
     painter.restore();
 }

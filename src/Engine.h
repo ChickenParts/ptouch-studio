@@ -58,6 +58,23 @@ constexpr int DefaultHeadDots = 128;   // what nearly every P-touch has
 constexpr int DefaultDpi = 180;
 
 enum class Align { Left, Center, Right };
+// Placement of the text block across the tape, within the printable strip.
+enum class VAlign { Top, Center, Bottom };
+
+// Which end of the label an artwork element is packed against.
+enum class ArtSide { Left, Right };
+
+// One artwork element beside the text: an imported picture or a code. A label
+// can carry several (e.g. a logo and a QR code); elements on the same side are
+// packed outward-in in list order, each separated by the side margin.
+struct Artwork {
+    QString picturePath;              // set for a picture …
+    CodeType codeType = CodeType::None; // … or a code type with data
+    QString codeData;
+    ArtSide side = ArtSide::Left;
+    double scale = 1.0;               // share of the printable height, 0.1 … 1
+    bool isEmpty() const { return picturePath.isEmpty() && codeType == CodeType::None; }
+};
 
 struct Spec {
     QString text = QStringLiteral("Example");
@@ -68,26 +85,40 @@ struct Spec {
     bool autoSize = true;
     double sizePt = 20.0;
     Align align = Align::Center;
+    VAlign valign = VAlign::Center;
     bool autoLength = true;
     double lengthMm = 50.0;
     double marginMm = 3.0;
     double lineSpacing = 1.1;
+    // Size of each line relative to the computed font size (1.0 = full). Lines
+    // past the end repeat the last value; empty means every line at 1.0. Auto
+    // size scales the whole stack, so the ratios between lines are kept.
+    QList<double> lineScales;
     bool frame = false;
     bool mirror = false;
     bool autocut = true;
     int copies = 1;
     QString model;     // empty means "assume a 128 dot, 180 dpi head"
 
-    // Optional artwork beside the text: an imported picture or a code. Both are
-    // scaled to the printable height and placed on the chosen side.
-    enum class Side { Left, Right };
+    // Optional artwork beside the text. The single picture/code fields are the
+    // original interface and remain supported; when both a picture and a code
+    // are set, both are drawn (picture outermost). `extraArtwork` adds further
+    // independent elements. Everything is scaled to the printable height.
+    using Side = ArtSide;
     QString picturePath;
     CodeType codeType = CodeType::None;
     QString codeData;
-    Side artworkSide = Side::Left;
+    Side artworkSide = Side::Left;    // side of the code
+    Side pictureSide = Side::Left;    // side of the picture
+    double pictureScale = 1.0;        // picture height as a share of the printable height
+    QList<Artwork> extraArtwork;
+
+    // All artwork elements in drawing order: picture, code, then extraArtwork.
+    QList<Artwork> artworkItems() const;
     bool rotated = false;   // text and artwork turned 90°, for wide tape
 
     QStringList lines() const;
+    double lineScale(int line) const;
     double tapePt() const;        // physical tape width
     double printablePt() const;   // height the print head can blacken
 
@@ -99,10 +130,19 @@ struct Spec {
     double headPt() const;   // width of the print head
 };
 
+// An artwork element after layout: monochrome image plus the length it takes.
+struct PlacedArtwork {
+    QImage image;
+    double width = 0;          // along the tape, in points
+    ArtSide side = ArtSide::Left;
+};
+
 struct Layout {
     QFont font;
-    QImage artwork;        // picture or code, already monochrome
-    double artworkWidth = 0;   // space it occupies, in points
+    QList<PlacedArtwork> artworks;   // every element, in drawing order
+    QImage artwork;        // first element (kept for existing callers)
+    double artworkWidth = 0;   // width of the first element, in points
+    double artworkSpace = 0;   // total length taken by all elements incl. gaps
     QString artworkError;
     double sizePt = 0;
     double lengthPt = 0;
@@ -111,9 +151,16 @@ struct Layout {
     double firstBaseline = 0;  // tape edge -> baseline of the first line
     double textWidth = 0;
     QList<double> lineWidths;
+    QList<QFont> lineFonts;      // font of each line (sizes may differ)
+    QList<double> lineOffsets;   // baseline of each line below the first one
     bool overflow = false;
     QStringList warnings;
 };
+
+// Line sizes as typed by people: percentages separated by commas or spaces,
+// e.g. "100, 50". Invalid entries are skipped; empty text gives an empty list.
+QList<double> parseLineScales(const QString &text);
+QString formatLineScales(const QList<double> &scales);
 
 QFont buildFont(const Spec &spec, double sizePt);
 Layout computeLayout(const Spec &spec);

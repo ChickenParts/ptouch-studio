@@ -85,6 +85,8 @@ private:
     QCheckBox *m_autoSize = nullptr;
     QDoubleSpinBox *m_size = nullptr;
     QComboBox *m_align = nullptr;
+    QComboBox *m_valign = nullptr;
+    QLineEdit *m_lineSizes = nullptr;
     QDoubleSpinBox *m_lineSpacing = nullptr;
     QCheckBox *m_autoLength = nullptr;
     QDoubleSpinBox *m_length = nullptr;
@@ -97,6 +99,9 @@ private:
     QLineEdit *m_artworkData = nullptr;
     QPushButton *m_artworkBrowse = nullptr;
     QComboBox *m_artworkSide = nullptr;
+    QLineEdit *m_picturePath = nullptr;
+    QComboBox *m_pictureSide = nullptr;
+    QSpinBox *m_pictureScale = nullptr;
     QLabel *m_warning = nullptr;
     QPushButton *m_printButton = nullptr;
     QPushButton *m_pdfButton = nullptr;

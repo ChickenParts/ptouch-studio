@@ -95,7 +95,7 @@ QImage renderQr(const QString &data, QString *error)
         return {};
     }
 
-    constexpr int Quiet = 4;             // the standard asks for four modules
+    constexpr int Quiet = QrQuietModules;   // the standard asks for four modules
     const int size = code->width + 2 * Quiet;
     QImage image(size, size, QImage::Format_Grayscale8);
     image.fill(0xff);

@@ -32,6 +32,8 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSettings>
+#include <QScrollBar>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QStatusBar>
@@ -66,7 +68,16 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 
     auto *central = new QWidget;
     auto *root = new QHBoxLayout(central);
-    root->addWidget(buildControls(), 0);
+    // The controls scroll vertically, so small screens (and the browser view of
+    // a hosted instance) can still reach every group.
+    auto *controlsScroll = new QScrollArea;
+    controlsScroll->setWidget(buildControls());
+    controlsScroll->setWidgetResizable(false);
+    controlsScroll->setFrameShape(QFrame::NoFrame);
+    controlsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    controlsScroll->setFixedWidth(controlsScroll->widget()->width()
+                                  + controlsScroll->verticalScrollBar()->sizeHint().width());
+    root->addWidget(controlsScroll, 0);
 
     auto *right = new QVBoxLayout;
     m_preview = new PreviewWidget;
@@ -238,7 +249,7 @@ void MainWindow::demoContent()
 QWidget *MainWindow::buildControls()
 {
     auto *box = new QWidget;
-    box->setFixedWidth(350);
+    box->setFixedWidth(440);
     auto *v = new QVBoxLayout(box);
 
     auto *tapeGroup = new QGroupBox(tr("Tape"));
@@ -307,7 +318,15 @@ QWidget *MainWindow::buildControls()
     m_align->addItem(tr("Right"), int(Align::Right));
     m_align->setCurrentIndex(1);
     connect(m_align, &QComboBox::currentIndexChanged, this, &MainWindow::refresh);
-    form->addRow(tr("Alignment"), m_align);
+    form->addRow(tr("Horizontal"), m_align);
+
+    m_valign = new QComboBox;
+    m_valign->addItem(tr("Top"), int(VAlign::Top));
+    m_valign->addItem(tr("Centre"), int(VAlign::Center));
+    m_valign->addItem(tr("Bottom"), int(VAlign::Bottom));
+    m_valign->setCurrentIndex(1);
+    connect(m_valign, &QComboBox::currentIndexChanged, this, &MainWindow::refresh);
+    form->addRow(tr("Vertical"), m_valign);
 
     m_lineSpacing = new QDoubleSpinBox;
     m_lineSpacing->setRange(0.6, 3.0);
@@ -315,32 +334,64 @@ QWidget *MainWindow::buildControls()
     m_lineSpacing->setValue(1.1);
     connect(m_lineSpacing, &QDoubleSpinBox::valueChanged, this, &MainWindow::refresh);
     form->addRow(tr("Line spacing"), m_lineSpacing);
+
+    m_lineSizes = new QLineEdit;
+    m_lineSizes->setPlaceholderText(tr("all lines 100 %"));
+    m_lineSizes->setToolTip(tr("Size of each line in %, e.g. \"100, 50\" for a big first "
+                               "line and a half-size second one. Further lines repeat the "
+                               "last value."));
+    m_lineSizes->setClearButtonEnabled(true);
+    connect(m_lineSizes, &QLineEdit::textChanged, this, &MainWindow::refresh);
+    form->addRow(tr("Line sizes"), m_lineSizes);
     textLayout->addLayout(form);
     v->addWidget(textGroup);
 
-    auto *artGroup = new QGroupBox(tr("Picture or code"));
+    // Picture (e.g. a logo) and code are independent: a label can carry both,
+    // each on its own side.
+    auto *picGroup = new QGroupBox(tr("Picture"));
+    auto *picForm = new QFormLayout(picGroup);
+    m_picturePath = new QLineEdit;
+    m_picturePath->setPlaceholderText(tr("no picture"));
+    m_picturePath->setClearButtonEnabled(true);
+    connect(m_picturePath, &QLineEdit::textChanged, this, &MainWindow::refresh);
+    m_artworkBrowse = new QPushButton(tr("Choose …"));
+    connect(m_artworkBrowse, &QPushButton::clicked, this, &MainWindow::chooseArtwork);
+    auto *fileRow = new QHBoxLayout;
+    fileRow->addWidget(m_picturePath, 1);
+    fileRow->addWidget(m_artworkBrowse);
+    picForm->addRow(tr("File"), fileRow);
+    m_pictureSide = new QComboBox;
+    m_pictureSide->addItem(tr("Left"), int(Spec::Side::Left));
+    m_pictureSide->addItem(tr("Right"), int(Spec::Side::Right));
+    connect(m_pictureSide, &QComboBox::currentIndexChanged, this, &MainWindow::refresh);
+    picForm->addRow(tr("Side"), m_pictureSide);
+    m_pictureScale = new QSpinBox;
+    m_pictureScale->setRange(10, 100);
+    m_pictureScale->setSingleStep(5);
+    m_pictureScale->setValue(100);
+    m_pictureScale->setSuffix(tr(" %"));
+    m_pictureScale->setToolTip(tr("Height as a share of the printable tape height"));
+    connect(m_pictureScale, &QSpinBox::valueChanged, this, &MainWindow::refresh);
+    picForm->addRow(tr("Size"), m_pictureScale);
+    v->addWidget(picGroup);
+
+    auto *artGroup = new QGroupBox(tr("Code"));
     auto *artForm = new QFormLayout(artGroup);
 
     m_artworkKind = new QComboBox;
     m_artworkKind->addItem(tr("none"), int(CodeType::None));
-    m_artworkKind->addItem(tr("Picture …"), -1);          // -1 marks the file case
     m_artworkKind->addItem(tr("QR code"), int(CodeType::Qr));
     m_artworkKind->addItem(tr("Barcode (Code 128)"), int(CodeType::Code128));
     if (!qrAvailable())
-        m_artworkKind->removeItem(2);   // built without libqrencode
+        m_artworkKind->removeItem(1);   // built without libqrencode
     connect(m_artworkKind, &QComboBox::currentIndexChanged,
             this, &MainWindow::artworkKindChanged);
     artForm->addRow(tr("Kind"), m_artworkKind);
 
-    auto *artRow = new QHBoxLayout;
     m_artworkData = new QLineEdit;
     m_artworkData->setPlaceholderText(tr("content of the code"));
-    m_artworkBrowse = new QPushButton(tr("Choose …"));
     connect(m_artworkData, &QLineEdit::textChanged, this, &MainWindow::refresh);
-    connect(m_artworkBrowse, &QPushButton::clicked, this, &MainWindow::chooseArtwork);
-    artRow->addWidget(m_artworkData, 1);
-    artRow->addWidget(m_artworkBrowse);
-    artForm->addRow(tr("Content"), artRow);
+    artForm->addRow(tr("Content"), m_artworkData);
 
     m_artworkSide = new QComboBox;
     m_artworkSide->addItem(tr("Left"), int(Spec::Side::Left));
@@ -402,20 +453,23 @@ Spec MainWindow::collectSpec() const
     s.autoSize = m_autoSize->isChecked();
     s.sizePt = m_size->value();
     s.align = Align(m_align->currentData().toInt());
+    s.valign = VAlign(m_valign->currentData().toInt());
     s.autoLength = m_autoLength->isChecked();
     s.lengthMm = m_length->value();
     s.marginMm = m_margin->value();
     s.lineSpacing = m_lineSpacing->value();
+    s.lineScales = parseLineScales(m_lineSizes->text());
     s.frame = m_frame->isChecked();
     s.mirror = m_mirror->isChecked();
     s.autocut = m_cut->isChecked();
     s.copies = m_copies->value();
     s.model = m_config.model;   // decides how much of the tape the head reaches
 
+    s.picturePath = m_picturePath->text().trimmed();
+    s.pictureSide = Spec::Side(m_pictureSide->currentData().toInt());
+    s.pictureScale = m_pictureScale->value() / 100.0;
     const int kind = m_artworkKind->currentData().toInt();
-    if (kind == -1)
-        s.picturePath = m_artworkData->text();
-    else if (kind != int(CodeType::None)) {
+    if (kind != int(CodeType::None)) {
         s.codeType = CodeType(kind);
         s.codeData = m_artworkData->text();
     }
@@ -662,15 +716,19 @@ void MainWindow::saveTemplate()
     settings.setValue(QStringLiteral("autoSize"), s.autoSize);
     settings.setValue(QStringLiteral("sizePt"), s.sizePt);
     settings.setValue(QStringLiteral("align"), int(s.align));
+    settings.setValue(QStringLiteral("valign"), int(s.valign));
     settings.setValue(QStringLiteral("autoLength"), s.autoLength);
     settings.setValue(QStringLiteral("lengthMm"), s.lengthMm);
     settings.setValue(QStringLiteral("marginMm"), s.marginMm);
     settings.setValue(QStringLiteral("lineSpacing"), s.lineSpacing);
+    settings.setValue(QStringLiteral("lineSizes"), formatLineScales(s.lineScales));
     settings.setValue(QStringLiteral("frame"), s.frame);
     settings.setValue(QStringLiteral("mirror"), s.mirror);
     settings.setValue(QStringLiteral("copies"), s.copies);
     settings.setValue(QStringLiteral("codeType"), int(s.codeType));
     settings.setValue(QStringLiteral("artworkSide"), int(s.artworkSide));
+    settings.setValue(QStringLiteral("pictureSide"), int(s.pictureSide));
+    settings.setValue(QStringLiteral("pictureScale"), s.pictureScale);
     statusBar()->showMessage(tr("Template \"%1\" saved.").arg(name), 5000);
 }
 
@@ -693,10 +751,12 @@ void MainWindow::loadTemplate()
     s.autoSize = settings.value(QStringLiteral("autoSize"), s.autoSize).toBool();
     s.sizePt = settings.value(QStringLiteral("sizePt"), s.sizePt).toDouble();
     s.align = Align(settings.value(QStringLiteral("align"), int(s.align)).toInt());
+    s.valign = VAlign(settings.value(QStringLiteral("valign"), int(s.valign)).toInt());
     s.autoLength = settings.value(QStringLiteral("autoLength"), s.autoLength).toBool();
     s.lengthMm = settings.value(QStringLiteral("lengthMm"), s.lengthMm).toDouble();
     s.marginMm = settings.value(QStringLiteral("marginMm"), s.marginMm).toDouble();
     s.lineSpacing = settings.value(QStringLiteral("lineSpacing"), s.lineSpacing).toDouble();
+    s.lineScales = parseLineScales(settings.value(QStringLiteral("lineSizes")).toString());
     s.frame = settings.value(QStringLiteral("frame"), s.frame).toBool();
     s.mirror = settings.value(QStringLiteral("mirror"), s.mirror).toBool();
     s.copies = settings.value(QStringLiteral("copies"), s.copies).toInt();
@@ -704,6 +764,9 @@ void MainWindow::loadTemplate()
                                          int(s.codeType)).toInt());
     s.artworkSide = Spec::Side(settings.value(QStringLiteral("artworkSide"),
                                               int(s.artworkSide)).toInt());
+    s.pictureSide = Spec::Side(settings.value(QStringLiteral("pictureSide"),
+                                              int(s.pictureSide)).toInt());
+    s.pictureScale = settings.value(QStringLiteral("pictureScale"), s.pictureScale).toDouble();
     applySpec(s);
     statusBar()->showMessage(tr("Template \"%1\" loaded.").arg(name), 5000);
 }
@@ -741,15 +804,20 @@ void MainWindow::applySpec(const Spec &spec)
     m_autoSize->setChecked(spec.autoSize);
     m_size->setValue(spec.sizePt);
     m_align->setCurrentIndex(m_align->findData(int(spec.align)));
+    m_valign->setCurrentIndex(m_valign->findData(int(spec.valign)));
     m_autoLength->setChecked(spec.autoLength);
     m_length->setValue(spec.lengthMm);
     m_margin->setValue(spec.marginMm);
     m_lineSpacing->setValue(spec.lineSpacing);
+    m_lineSizes->setText(formatLineScales(spec.lineScales));
     m_frame->setChecked(spec.frame);
     m_mirror->setChecked(spec.mirror);
     m_copies->setValue(spec.copies);
     m_artworkKind->setCurrentIndex(std::max(0, m_artworkKind->findData(int(spec.codeType))));
     m_artworkSide->setCurrentIndex(m_artworkSide->findData(int(spec.artworkSide)));
+    m_picturePath->setText(spec.picturePath);
+    m_pictureSide->setCurrentIndex(m_pictureSide->findData(int(spec.pictureSide)));
+    m_pictureScale->setValue(qRound(spec.pictureScale * 100));
     m_building = false;
     refresh();
     updateStatusLabel();
@@ -757,16 +825,9 @@ void MainWindow::applySpec(const Spec &spec)
 
 void MainWindow::artworkKindChanged()
 {
-    const int kind = m_artworkKind->currentData().toInt();
-    const bool isPicture = kind == -1;
-    const bool none = kind == int(CodeType::None);
-    m_artworkBrowse->setVisible(isPicture);
+    const bool none = m_artworkKind->currentData().toInt() == int(CodeType::None);
     m_artworkData->setEnabled(!none);
-    m_artworkData->setPlaceholderText(isPicture ? tr("path to the picture")
-                                                : tr("content of the code"));
     m_artworkSide->setEnabled(!none);
-    if (isPicture && m_artworkData->text().isEmpty())
-        chooseArtwork();
     refresh();
 }
 
@@ -776,7 +837,7 @@ void MainWindow::chooseArtwork()
         this, tr("Choose a picture"), QDir::homePath(),
         tr("Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.svg)"));
     if (!path.isEmpty()) {
-        m_artworkData->setText(path);
+        m_picturePath->setText(path);
         refresh();
     }
 }
@@ -877,10 +938,12 @@ void MainWindow::storeSettings() const
     s.setValue(QStringLiteral("autoSize"), m_autoSize->isChecked());
     s.setValue(QStringLiteral("size"), m_size->value());
     s.setValue(QStringLiteral("align"), m_align->currentIndex());
+    s.setValue(QStringLiteral("valign"), m_valign->currentIndex());
     s.setValue(QStringLiteral("autoLength"), m_autoLength->isChecked());
     s.setValue(QStringLiteral("length"), m_length->value());
     s.setValue(QStringLiteral("margin"), m_margin->value());
     s.setValue(QStringLiteral("lineSpacing"), m_lineSpacing->value());
+    s.setValue(QStringLiteral("lineSizes"), m_lineSizes->text());
     s.setValue(QStringLiteral("frame"), m_frame->isChecked());
     s.setValue(QStringLiteral("cut"), m_cut->isChecked());
 }
@@ -897,10 +960,12 @@ void MainWindow::restoreSettings()
     m_autoSize->setChecked(s.value(QStringLiteral("autoSize"), true).toBool());
     m_size->setValue(s.value(QStringLiteral("size"), 20.0).toDouble());
     m_align->setCurrentIndex(s.value(QStringLiteral("align"), 1).toInt());
+    m_valign->setCurrentIndex(s.value(QStringLiteral("valign"), 1).toInt());
     m_autoLength->setChecked(s.value(QStringLiteral("autoLength"), true).toBool());
     m_length->setValue(s.value(QStringLiteral("length"), 50.0).toDouble());
     m_margin->setValue(s.value(QStringLiteral("margin"), 3.0).toDouble());
     m_lineSpacing->setValue(s.value(QStringLiteral("lineSpacing"), 1.1).toDouble());
+    m_lineSizes->setText(s.value(QStringLiteral("lineSizes")).toString());
     m_frame->setChecked(s.value(QStringLiteral("frame"), false).toBool());
     m_cut->setChecked(s.value(QStringLiteral("cut"), true).toBool());
 }
