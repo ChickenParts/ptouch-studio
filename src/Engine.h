@@ -72,6 +72,7 @@ struct Artwork {
     CodeType codeType = CodeType::None; // … or a code type with data
     QString codeData;
     ArtSide side = ArtSide::Left;
+    double scale = 1.0;               // share of the printable height, 0.1 … 1
     bool isEmpty() const { return picturePath.isEmpty() && codeType == CodeType::None; }
 };
 
@@ -105,6 +106,7 @@ struct Spec {
     QString codeData;
     Side artworkSide = Side::Left;    // side of the code
     Side pictureSide = Side::Left;    // side of the picture
+    double pictureScale = 1.0;        // picture height as a share of the printable height
     QList<Artwork> extraArtwork;
 
     // All artwork elements in drawing order: picture, code, then extraArtwork.

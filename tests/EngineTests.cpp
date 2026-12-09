@@ -368,6 +368,13 @@ void testLogoAndQr(const QString &workDir)
     check(lb.lengthPt > lq.lengthPt + lb.artworks.at(0).width,
           "label grew to hold the logo as well as the QR code");
 
+    // A scaled-down picture takes proportionally less length.
+    Spec half = both;
+    half.pictureScale = 0.5;
+    const Layout lh = computeLayout(half);
+    checkNear(lh.artworks.at(0).width, lb.artworks.at(0).width / 2, 0.5,
+              "picture at 50 % takes half the length");
+
     // Logo left, QR right, via an extra element: ink at both ends, text between.
     Spec split = qrOnly;
     split.codeType = CodeType::None;

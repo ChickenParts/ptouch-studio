@@ -140,7 +140,8 @@ QList<Artwork> Spec::artworkItems() const
 {
     QList<Artwork> items;
     if (!picturePath.isEmpty())
-        items << Artwork{picturePath, CodeType::None, QString(), pictureSide};
+        items << Artwork{picturePath, CodeType::None, QString(), pictureSide,
+                         std::clamp(pictureScale, 0.1, 1.0)};
     if (codeType != CodeType::None)
         items << Artwork{QString(), codeType, codeData, artworkSide};
     for (const Artwork &a : extraArtwork) {
@@ -325,10 +326,11 @@ Layout computeLayout(const Spec &spec)
                                        .arg(moduleMm, 0, 'f', 2);
             }
         } else {
-            placed.width = safeHeight * aspect;
+            const double height = safeHeight * std::clamp(item.scale, 0.1, 1.0);
+            placed.width = height * aspect;
             // Same concern for QR: below about 0.4 mm per module reading gets
             // unreliable, and on narrow tape that happens quickly.
-            const double moduleMm = safeHeight / placed.image.height() / PtPerMm;
+            const double moduleMm = height / placed.image.height() / PtPerMm;
             if (item.codeType == CodeType::Qr && moduleMm < 0.4) {
                 layout.warnings << QCoreApplication::translate("Label",
                                     "QR modules are %1 mm — use wider tape or less content")

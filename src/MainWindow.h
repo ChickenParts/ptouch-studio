@@ -100,6 +100,7 @@ private:
     QComboBox *m_artworkSide = nullptr;
     QLineEdit *m_picturePath = nullptr;
     QComboBox *m_pictureSide = nullptr;
+    QSpinBox *m_pictureScale = nullptr;
     QLabel *m_warning = nullptr;
     QPushButton *m_printButton = nullptr;
     QPushButton *m_pdfButton = nullptr;

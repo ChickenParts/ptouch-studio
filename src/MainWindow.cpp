@@ -32,6 +32,8 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSettings>
+#include <QScrollBar>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QStatusBar>
@@ -66,7 +68,16 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 
     auto *central = new QWidget;
     auto *root = new QHBoxLayout(central);
-    root->addWidget(buildControls(), 0);
+    // The controls scroll vertically, so small screens (and the browser view of
+    // a hosted instance) can still reach every group.
+    auto *controlsScroll = new QScrollArea;
+    controlsScroll->setWidget(buildControls());
+    controlsScroll->setWidgetResizable(false);
+    controlsScroll->setFrameShape(QFrame::NoFrame);
+    controlsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    controlsScroll->setFixedWidth(controlsScroll->widget()->width()
+                                  + controlsScroll->verticalScrollBar()->sizeHint().width());
+    root->addWidget(controlsScroll, 0);
 
     auto *right = new QVBoxLayout;
     m_preview = new PreviewWidget;
@@ -238,7 +249,7 @@ void MainWindow::demoContent()
 QWidget *MainWindow::buildControls()
 {
     auto *box = new QWidget;
-    box->setFixedWidth(350);
+    box->setFixedWidth(440);
     auto *v = new QVBoxLayout(box);
 
     auto *tapeGroup = new QGroupBox(tr("Tape"));
@@ -326,26 +337,37 @@ QWidget *MainWindow::buildControls()
     textLayout->addLayout(form);
     v->addWidget(textGroup);
 
-    auto *artGroup = new QGroupBox(tr("Picture and code"));
-    auto *artForm = new QFormLayout(artGroup);
-
-    // The picture (e.g. a logo) and the code are independent: a label can carry
-    // both, each on its own side.
-    auto *picRow = new QHBoxLayout;
+    // Picture (e.g. a logo) and code are independent: a label can carry both,
+    // each on its own side.
+    auto *picGroup = new QGroupBox(tr("Picture"));
+    auto *picForm = new QFormLayout(picGroup);
     m_picturePath = new QLineEdit;
     m_picturePath->setPlaceholderText(tr("no picture"));
     m_picturePath->setClearButtonEnabled(true);
     connect(m_picturePath, &QLineEdit::textChanged, this, &MainWindow::refresh);
     m_artworkBrowse = new QPushButton(tr("Choose …"));
     connect(m_artworkBrowse, &QPushButton::clicked, this, &MainWindow::chooseArtwork);
+    auto *fileRow = new QHBoxLayout;
+    fileRow->addWidget(m_picturePath, 1);
+    fileRow->addWidget(m_artworkBrowse);
+    picForm->addRow(tr("File"), fileRow);
     m_pictureSide = new QComboBox;
     m_pictureSide->addItem(tr("Left"), int(Spec::Side::Left));
     m_pictureSide->addItem(tr("Right"), int(Spec::Side::Right));
     connect(m_pictureSide, &QComboBox::currentIndexChanged, this, &MainWindow::refresh);
-    picRow->addWidget(m_picturePath, 1);
-    picRow->addWidget(m_artworkBrowse);
-    picRow->addWidget(m_pictureSide);
-    artForm->addRow(tr("Picture"), picRow);
+    picForm->addRow(tr("Side"), m_pictureSide);
+    m_pictureScale = new QSpinBox;
+    m_pictureScale->setRange(10, 100);
+    m_pictureScale->setSingleStep(5);
+    m_pictureScale->setValue(100);
+    m_pictureScale->setSuffix(tr(" %"));
+    m_pictureScale->setToolTip(tr("Height as a share of the printable tape height"));
+    connect(m_pictureScale, &QSpinBox::valueChanged, this, &MainWindow::refresh);
+    picForm->addRow(tr("Size"), m_pictureScale);
+    v->addWidget(picGroup);
+
+    auto *artGroup = new QGroupBox(tr("Code"));
+    auto *artForm = new QFormLayout(artGroup);
 
     m_artworkKind = new QComboBox;
     m_artworkKind->addItem(tr("none"), int(CodeType::None));
@@ -355,7 +377,7 @@ QWidget *MainWindow::buildControls()
         m_artworkKind->removeItem(1);   // built without libqrencode
     connect(m_artworkKind, &QComboBox::currentIndexChanged,
             this, &MainWindow::artworkKindChanged);
-    artForm->addRow(tr("Code"), m_artworkKind);
+    artForm->addRow(tr("Kind"), m_artworkKind);
 
     m_artworkData = new QLineEdit;
     m_artworkData->setPlaceholderText(tr("content of the code"));
@@ -366,7 +388,7 @@ QWidget *MainWindow::buildControls()
     m_artworkSide->addItem(tr("Left"), int(Spec::Side::Left));
     m_artworkSide->addItem(tr("Right"), int(Spec::Side::Right));
     connect(m_artworkSide, &QComboBox::currentIndexChanged, this, &MainWindow::refresh);
-    artForm->addRow(tr("Code side"), m_artworkSide);
+    artForm->addRow(tr("Side"), m_artworkSide);
     v->addWidget(artGroup);
 
     auto *labelGroup = new QGroupBox(tr("Label"));
@@ -435,6 +457,7 @@ Spec MainWindow::collectSpec() const
 
     s.picturePath = m_picturePath->text().trimmed();
     s.pictureSide = Spec::Side(m_pictureSide->currentData().toInt());
+    s.pictureScale = m_pictureScale->value() / 100.0;
     const int kind = m_artworkKind->currentData().toInt();
     if (kind != int(CodeType::None)) {
         s.codeType = CodeType(kind);
@@ -694,6 +717,7 @@ void MainWindow::saveTemplate()
     settings.setValue(QStringLiteral("codeType"), int(s.codeType));
     settings.setValue(QStringLiteral("artworkSide"), int(s.artworkSide));
     settings.setValue(QStringLiteral("pictureSide"), int(s.pictureSide));
+    settings.setValue(QStringLiteral("pictureScale"), s.pictureScale);
     statusBar()->showMessage(tr("Template \"%1\" saved.").arg(name), 5000);
 }
 
@@ -730,6 +754,7 @@ void MainWindow::loadTemplate()
                                               int(s.artworkSide)).toInt());
     s.pictureSide = Spec::Side(settings.value(QStringLiteral("pictureSide"),
                                               int(s.pictureSide)).toInt());
+    s.pictureScale = settings.value(QStringLiteral("pictureScale"), s.pictureScale).toDouble();
     applySpec(s);
     statusBar()->showMessage(tr("Template \"%1\" loaded.").arg(name), 5000);
 }
@@ -779,6 +804,7 @@ void MainWindow::applySpec(const Spec &spec)
     m_artworkSide->setCurrentIndex(m_artworkSide->findData(int(spec.artworkSide)));
     m_picturePath->setText(spec.picturePath);
     m_pictureSide->setCurrentIndex(m_pictureSide->findData(int(spec.pictureSide)));
+    m_pictureScale->setValue(qRound(spec.pictureScale * 100));
     m_building = false;
     refresh();
     updateStatusLabel();

@@ -114,6 +114,9 @@ int cmdPrint(const QStringList &args)
     p.addOption({{QStringLiteral("a"), QStringLiteral("align")},
                  QStringLiteral("left | center | right"), QStringLiteral("value"),
                  QStringLiteral("center")});
+    p.addOption({QStringLiteral("image-size"),
+                 QStringLiteral("picture height in % of the printable height (10-100)"),
+                 QStringLiteral("percent"), QStringLiteral("100")});
     p.addOption({QStringLiteral("valign"),
                  QStringLiteral("top | center | bottom"), QStringLiteral("value"),
                  QStringLiteral("center")});
@@ -176,6 +179,7 @@ int cmdPrint(const QStringList &args)
     spec.model = cfg.model;
 
     spec.picturePath = p.value(QStringLiteral("image"));
+    spec.pictureScale = p.value(QStringLiteral("image-size")).toDouble() / 100.0;
     if (p.isSet(QStringLiteral("qr"))) {
         spec.codeType = CodeType::Qr;
         spec.codeData = p.value(QStringLiteral("qr"));
