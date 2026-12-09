@@ -58,6 +58,8 @@ constexpr int DefaultHeadDots = 128;   // what nearly every P-touch has
 constexpr int DefaultDpi = 180;
 
 enum class Align { Left, Center, Right };
+// Placement of the text block across the tape, within the printable strip.
+enum class VAlign { Top, Center, Bottom };
 
 // Which end of the label an artwork element is packed against.
 enum class ArtSide { Left, Right };
@@ -82,6 +84,7 @@ struct Spec {
     bool autoSize = true;
     double sizePt = 20.0;
     Align align = Align::Center;
+    VAlign valign = VAlign::Center;
     bool autoLength = true;
     double lengthMm = 50.0;
     double marginMm = 3.0;

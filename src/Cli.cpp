@@ -46,6 +46,13 @@ Align alignFromString(const QString &value)
     return Align::Center;
 }
 
+VAlign valignFromString(const QString &value)
+{
+    if (value.startsWith(QStringLiteral("t"), Qt::CaseInsensitive)) return VAlign::Top;
+    if (value.startsWith(QStringLiteral("b"), Qt::CaseInsensitive)) return VAlign::Bottom;
+    return VAlign::Center;
+}
+
 int cmdStatus(const QStringList &args)
 {
     QCommandLineParser p;
@@ -107,6 +114,9 @@ int cmdPrint(const QStringList &args)
     p.addOption({{QStringLiteral("a"), QStringLiteral("align")},
                  QStringLiteral("left | center | right"), QStringLiteral("value"),
                  QStringLiteral("center")});
+    p.addOption({QStringLiteral("valign"),
+                 QStringLiteral("top | center | bottom"), QStringLiteral("value"),
+                 QStringLiteral("center")});
     p.addOption({{QStringLiteral("m"), QStringLiteral("margin")},
                  QStringLiteral("side margin in mm"), QStringLiteral("mm"),
                  QStringLiteral("3")});
@@ -157,6 +167,7 @@ int cmdPrint(const QStringList &args)
     spec.bold = !p.isSet(QStringLiteral("plain"));
     spec.italic = p.isSet(QStringLiteral("italic"));
     spec.align = alignFromString(p.value(QStringLiteral("align")));
+    spec.valign = valignFromString(p.value(QStringLiteral("valign")));
     spec.marginMm = p.value(QStringLiteral("margin")).toDouble();
     spec.copies = std::max(1, p.value(QStringLiteral("copies")).toInt());
     spec.frame = p.isSet(QStringLiteral("frame"));

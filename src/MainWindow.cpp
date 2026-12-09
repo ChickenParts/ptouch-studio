@@ -307,7 +307,15 @@ QWidget *MainWindow::buildControls()
     m_align->addItem(tr("Right"), int(Align::Right));
     m_align->setCurrentIndex(1);
     connect(m_align, &QComboBox::currentIndexChanged, this, &MainWindow::refresh);
-    form->addRow(tr("Alignment"), m_align);
+    form->addRow(tr("Horizontal"), m_align);
+
+    m_valign = new QComboBox;
+    m_valign->addItem(tr("Top"), int(VAlign::Top));
+    m_valign->addItem(tr("Centre"), int(VAlign::Center));
+    m_valign->addItem(tr("Bottom"), int(VAlign::Bottom));
+    m_valign->setCurrentIndex(1);
+    connect(m_valign, &QComboBox::currentIndexChanged, this, &MainWindow::refresh);
+    form->addRow(tr("Vertical"), m_valign);
 
     m_lineSpacing = new QDoubleSpinBox;
     m_lineSpacing->setRange(0.6, 3.0);
@@ -414,6 +422,7 @@ Spec MainWindow::collectSpec() const
     s.autoSize = m_autoSize->isChecked();
     s.sizePt = m_size->value();
     s.align = Align(m_align->currentData().toInt());
+    s.valign = VAlign(m_valign->currentData().toInt());
     s.autoLength = m_autoLength->isChecked();
     s.lengthMm = m_length->value();
     s.marginMm = m_margin->value();
@@ -674,6 +683,7 @@ void MainWindow::saveTemplate()
     settings.setValue(QStringLiteral("autoSize"), s.autoSize);
     settings.setValue(QStringLiteral("sizePt"), s.sizePt);
     settings.setValue(QStringLiteral("align"), int(s.align));
+    settings.setValue(QStringLiteral("valign"), int(s.valign));
     settings.setValue(QStringLiteral("autoLength"), s.autoLength);
     settings.setValue(QStringLiteral("lengthMm"), s.lengthMm);
     settings.setValue(QStringLiteral("marginMm"), s.marginMm);
@@ -706,6 +716,7 @@ void MainWindow::loadTemplate()
     s.autoSize = settings.value(QStringLiteral("autoSize"), s.autoSize).toBool();
     s.sizePt = settings.value(QStringLiteral("sizePt"), s.sizePt).toDouble();
     s.align = Align(settings.value(QStringLiteral("align"), int(s.align)).toInt());
+    s.valign = VAlign(settings.value(QStringLiteral("valign"), int(s.valign)).toInt());
     s.autoLength = settings.value(QStringLiteral("autoLength"), s.autoLength).toBool();
     s.lengthMm = settings.value(QStringLiteral("lengthMm"), s.lengthMm).toDouble();
     s.marginMm = settings.value(QStringLiteral("marginMm"), s.marginMm).toDouble();
@@ -756,6 +767,7 @@ void MainWindow::applySpec(const Spec &spec)
     m_autoSize->setChecked(spec.autoSize);
     m_size->setValue(spec.sizePt);
     m_align->setCurrentIndex(m_align->findData(int(spec.align)));
+    m_valign->setCurrentIndex(m_valign->findData(int(spec.valign)));
     m_autoLength->setChecked(spec.autoLength);
     m_length->setValue(spec.lengthMm);
     m_margin->setValue(spec.marginMm);
@@ -887,6 +899,7 @@ void MainWindow::storeSettings() const
     s.setValue(QStringLiteral("autoSize"), m_autoSize->isChecked());
     s.setValue(QStringLiteral("size"), m_size->value());
     s.setValue(QStringLiteral("align"), m_align->currentIndex());
+    s.setValue(QStringLiteral("valign"), m_valign->currentIndex());
     s.setValue(QStringLiteral("autoLength"), m_autoLength->isChecked());
     s.setValue(QStringLiteral("length"), m_length->value());
     s.setValue(QStringLiteral("margin"), m_margin->value());
@@ -907,6 +920,7 @@ void MainWindow::restoreSettings()
     m_autoSize->setChecked(s.value(QStringLiteral("autoSize"), true).toBool());
     m_size->setValue(s.value(QStringLiteral("size"), 20.0).toDouble());
     m_align->setCurrentIndex(s.value(QStringLiteral("align"), 1).toInt());
+    m_valign->setCurrentIndex(s.value(QStringLiteral("valign"), 1).toInt());
     m_autoLength->setChecked(s.value(QStringLiteral("autoLength"), true).toBool());
     m_length->setValue(s.value(QStringLiteral("length"), 50.0).toDouble());
     m_margin->setValue(s.value(QStringLiteral("margin"), 3.0).toDouble());

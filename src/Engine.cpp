@@ -211,6 +211,27 @@ struct Measurement {
     QList<double> widths;
 };
 
+// renderCode() surrounds a QR code with the four-module quiet zone the standard
+// asks for. Blank tape the head cannot reach and the side margin already give
+// clearance, so only the part of the quiet zone that the surroundings do not
+// cover is kept; the code itself grows accordingly. On narrow tape, where the
+// unprintable edge is thin, the full quiet zone stays.
+QImage trimQrQuietZone(const QImage &image, const Spec &spec, double marginPt)
+{
+    const int modules = image.height() - 2 * QrQuietModules;
+    const double clearancePt = std::min((spec.tapePt() - spec.printablePt()) / 2, marginPt);
+    int keep = QrQuietModules;
+    for (int q = 0; q <= QrQuietModules; ++q) {
+        const double modulePt = spec.printablePt() / (modules + 2 * q);
+        if (clearancePt + 1e-6 >= (QrQuietModules - q) * modulePt) {
+            keep = q;
+            break;
+        }
+    }
+    const int cut = QrQuietModules - keep;
+    return image.copy(cut, cut, image.width() - 2 * cut, image.height() - 2 * cut);
+}
+
 Measurement measure(const Spec &spec, double sizePt)
 {
     const QStringList lines = spec.lines();
@@ -285,17 +306,19 @@ Layout computeLayout(const Spec &spec)
 
         PlacedArtwork placed;
         placed.image = image;
+        if (item.codeType == CodeType::Qr && image.height() > 2 * QrQuietModules)
+            placed.image = trimQrQuietZone(image, spec, margin);
         placed.side = item.side;
-        const double aspect = double(image.width()) / std::max(1, image.height());
+        const double aspect = double(placed.image.width()) / std::max(1, placed.image.height());
 
-        if (image.height() == 1) {
+        if (placed.image.height() == 1) {
             // A barcode is one pixel per module. Its width must follow from the
             // module width, not from the space available: squeezed below roughly
             // a quarter millimetre per bar, no scanner reads it. Two printer dots
             // give 0.28 mm at 180 dpi, which is the practical minimum.
             const double dotsPerModule = 2.0;
-            placed.width = image.width() * dotsPerModule / HeadDpiDefault * 72.0;
-            const double moduleMm = placed.width / image.width() / PtPerMm;
+            placed.width = placed.image.width() * dotsPerModule / HeadDpiDefault * 72.0;
+            const double moduleMm = placed.width / placed.image.width() / PtPerMm;
             if (moduleMm < 0.25) {
                 layout.warnings << QCoreApplication::translate("Label",
                                     "barcode bars are %1 mm wide — most scanners need 0.25 mm")
@@ -305,7 +328,7 @@ Layout computeLayout(const Spec &spec)
             placed.width = safeHeight * aspect;
             // Same concern for QR: below about 0.4 mm per module reading gets
             // unreliable, and on narrow tape that happens quickly.
-            const double moduleMm = safeHeight / image.height() / PtPerMm;
+            const double moduleMm = safeHeight / placed.image.height() / PtPerMm;
             if (item.codeType == CodeType::Qr && moduleMm < 0.4) {
                 layout.warnings << QCoreApplication::translate("Label",
                                     "QR modules are %1 mm — use wider tape or less content")
@@ -366,15 +389,20 @@ Layout computeLayout(const Spec &spec)
                                     0, 'f', 0);
     }
 
-    // Centre the ink inside the printable strip, not on the tape as a whole.
+    // Place the ink inside the printable strip, not on the tape as a whole.
     const double safeTop = (spec.pagePt() - safeHeight) / 2;
+    double inkOffset = (safeHeight - m.inkHeight) / 2;
+    if (spec.valign == VAlign::Top)
+        inkOffset = 0;
+    else if (spec.valign == VAlign::Bottom)
+        inkOffset = safeHeight - m.inkHeight;
 
     layout.font = buildFont(spec, size);
     layout.sizePt = size;
     layout.lengthPt = length;
     layout.lineHeight = m.lineHeight;
     layout.inkHeight = m.inkHeight;
-    layout.firstBaseline = safeTop + (safeHeight - m.inkHeight) / 2 - m.inkTop;
+    layout.firstBaseline = safeTop + inkOffset - m.inkTop;
     layout.textWidth = m.textWidth;
     layout.lineWidths = m.widths;
     return layout;
