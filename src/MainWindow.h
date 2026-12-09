@@ -43,6 +43,8 @@ private slots:
     void chooseArtwork();
     void artworkKindChanged();
     void saveTemplate();
+    void saveTemplateFile();
+    void openTemplateFile();
     void loadTemplate();
     void manageTemplates();
     void tapeChanged();
@@ -70,7 +72,19 @@ private:
     QMenu *m_templateMenu = nullptr;
 
     Config m_config;
-    Spec m_spec;
+    Spec m_spec;              // what is previewed, printed and exported (fields filled)
+    Spec m_templateSpec;      // as designed, fields still in braces
+    // Embedded picture of an opened template file, shown as m_embeddedLabel in
+    // the picture field; typing or choosing another picture replaces it.
+    QByteArray m_pictureData;
+    QByteArray m_pictureFormat;
+    QString m_pictureName;
+    QString m_embeddedLabel;
+    // Artwork beyond the one picture and one code the controls can edit; kept
+    // as loaded so saving a template never drops it.
+    QList<Artwork> m_extraArtwork;
+    QString m_templateName;
+    QString dialogDir(const QString &sub) const;
     Layout m_layout;
 
     PreviewWidget *m_preview = nullptr;
@@ -87,6 +101,7 @@ private:
     QComboBox *m_align = nullptr;
     QComboBox *m_valign = nullptr;
     QLineEdit *m_lineSizes = nullptr;
+    QLineEdit *m_sample = nullptr;
     QDoubleSpinBox *m_lineSpacing = nullptr;
     QCheckBox *m_autoLength = nullptr;
     QDoubleSpinBox *m_length = nullptr;

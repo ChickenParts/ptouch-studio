@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "Template.h"
 
 #include "Log.h"
 #include "PreviewWidget.h"
@@ -31,6 +32,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QScrollBar>
 #include <QScrollArea>
@@ -146,6 +148,11 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     connect(quitAction, &QAction::triggered, this, &QWidget::close);
 
     m_templateMenu = menuBar()->addMenu(tr("&Templates"));
+    QAction *openFile = m_templateMenu->addAction(tr("&Open template file …"));
+    connect(openFile, &QAction::triggered, this, &MainWindow::openTemplateFile);
+    QAction *saveFile = m_templateMenu->addAction(tr("Save template to &file …"));
+    connect(saveFile, &QAction::triggered, this, &MainWindow::saveTemplateFile);
+    m_templateMenu->addSeparator();
     QAction *saveTpl = m_templateMenu->addAction(tr("&Save current settings …"));
     connect(saveTpl, &QAction::triggered, this, &MainWindow::saveTemplate);
     QAction *manageTpl = m_templateMenu->addAction(tr("&Delete a template …"));
@@ -154,7 +161,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     connect(m_templateMenu, &QMenu::aboutToShow, this, [this] {
         // Rebuild the list each time — templates may have been added since.
         const QList<QAction *> actions = m_templateMenu->actions();
-        for (int i = 3; i < actions.size(); ++i)
+        for (int i = 6; i < actions.size(); ++i)
             m_templateMenu->removeAction(actions.at(i));
         QSettings s;
         s.beginGroup(QStringLiteral("templates"));
@@ -343,6 +350,15 @@ QWidget *MainWindow::buildControls()
     m_lineSizes->setClearButtonEnabled(true);
     connect(m_lineSizes, &QLineEdit::textChanged, this, &MainWindow::refresh);
     form->addRow(tr("Line sizes"), m_lineSizes);
+
+    m_sample = new QLineEdit;
+    m_sample->setPlaceholderText(tr("e.g. category=USB CABLES; code=TUB-0027"));
+    m_sample->setToolTip(tr("Values for {fields} in the text and the code, used for the "
+                            "preview, the PDF and printing here. Saved with the template "
+                            "as its sample."));
+    m_sample->setClearButtonEnabled(true);
+    connect(m_sample, &QLineEdit::textChanged, this, &MainWindow::refresh);
+    form->addRow(tr("Field values"), m_sample);
     textLayout->addLayout(form);
     v->addWidget(textGroup);
 
@@ -466,6 +482,12 @@ Spec MainWindow::collectSpec() const
     s.model = m_config.model;   // decides how much of the tape the head reaches
 
     s.picturePath = m_picturePath->text().trimmed();
+    if (!m_pictureData.isEmpty() && s.picturePath == m_embeddedLabel) {
+        s.pictureData = m_pictureData;
+        s.pictureFormat = m_pictureFormat;
+        s.picturePath = m_pictureName;
+    }
+    s.extraArtwork = m_extraArtwork;
     s.pictureSide = Spec::Side(m_pictureSide->currentData().toInt());
     s.pictureScale = m_pictureScale->value() / 100.0;
     const int kind = m_artworkKind->currentData().toInt();
@@ -481,11 +503,20 @@ void MainWindow::refresh()
 {
     if (m_building)
         return;
-    m_spec = collectSpec();
-    m_size->setEnabled(!m_spec.autoSize);
-    m_length->setEnabled(!m_spec.autoLength);
+    m_templateSpec = collectSpec();
+    m_size->setEnabled(!m_templateSpec.autoSize);
+    m_length->setEnabled(!m_templateSpec.autoLength);
+
+    // Preview what a record will look like, not the braces: auto size and auto
+    // length depend on the actual text.
+    // A missing value leaves that field in braces and is reported below.
+    QString fieldError;
+    fillTemplate(m_templateSpec, parseRecordText(m_sample->text()), &m_spec, &fieldError);
     m_layout = computeLayout(m_spec);
-    m_warning->setText(m_layout.warnings.join(tr("  ·  ")));
+    QStringList warnings = m_layout.warnings;
+    if (!fieldError.isEmpty())
+        warnings.prepend(tr("no value for %1").arg(fieldError.section(QLatin1Char(':'), 1).trimmed()));
+    m_warning->setText(warnings.join(tr("  ·  ")));
     m_preview->setLabel(m_spec, m_layout);
     storeSettings();
 }
@@ -812,6 +843,7 @@ void MainWindow::applySpec(const Spec &spec)
     m_lineSizes->setText(formatLineScales(spec.lineScales));
     m_frame->setChecked(spec.frame);
     m_mirror->setChecked(spec.mirror);
+    m_cut->setChecked(spec.autocut);
     m_copies->setValue(spec.copies);
     m_artworkKind->setCurrentIndex(std::max(0, m_artworkKind->findData(int(spec.codeType))));
     m_artworkSide->setCurrentIndex(m_artworkSide->findData(int(spec.artworkSide)));
@@ -831,10 +863,94 @@ void MainWindow::artworkKindChanged()
     refresh();
 }
 
+QString MainWindow::dialogDir(const QString &sub) const
+{
+    // A hosted instance sets PTOUCH_STUDIO_HOME to its data volume; its file
+    // dialogs then open in templates/, artwork/ and exports/ there. A desktop
+    // install keeps using the home directory for pictures and exports.
+    if (qEnvironmentVariableIsEmpty("PTOUCH_STUDIO_HOME") && sub != QStringLiteral("templates"))
+        return QDir::homePath();
+    const QString dir = QDir(studioDataDir()).filePath(sub);
+    QDir().mkpath(dir);
+    return dir;
+}
+
+void MainWindow::saveTemplateFile()
+{
+    QString name = m_templateName;
+    if (name.isEmpty()) {
+        bool ok = false;
+        name = QInputDialog::getText(this, tr("Save template"), tr("Name:"),
+                                     QLineEdit::Normal, QString(), &ok).trimmed();
+        if (!ok || name.isEmpty())
+            return;
+    }
+    QString fileName = name;
+    fileName.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9._-]+")), QStringLiteral("-"));
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("Save template"),
+        QDir(dialogDir(QStringLiteral("templates")))
+            .filePath(fileName + QLatin1Char('.') + QString::fromLatin1(TemplateSuffix)),
+        tr("Templates (*.json)"));
+    if (path.isEmpty())
+        return;
+    Template tpl;
+    tpl.name = name;
+    tpl.spec = collectSpec();
+    tpl.sample = parseRecordText(m_sample->text());
+    QString error;
+    if (!ptouch::saveTemplateFile(path, tpl, &error)) {
+        QMessageBox::warning(this, tr("Save template"), error);
+        return;
+    }
+    m_templateName = name;
+    statusBar()->showMessage(tr("Template \"%1\" saved to %2").arg(name, path), 6000);
+}
+
+void MainWindow::openTemplateFile()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Open template"), dialogDir(QStringLiteral("templates")),
+        tr("Templates (*.json)"));
+    if (path.isEmpty())
+        return;
+    Template tpl;
+    QString error;
+    if (!loadTemplateFile(path, &tpl, &error)) {
+        QMessageBox::warning(this, tr("Open template"), error);
+        return;
+    }
+    m_templateName = tpl.name;
+    m_extraArtwork = tpl.spec.extraArtwork;
+    m_pictureData = tpl.spec.pictureData;
+    m_pictureFormat = tpl.spec.pictureFormat;
+    m_pictureName = tpl.spec.picturePath;
+    m_embeddedLabel = m_pictureData.isEmpty()
+                          ? QString()
+                          : tr("embedded: %1").arg(m_pictureName.isEmpty() ? tr("picture")
+                                                                           : m_pictureName);
+    Spec s = tpl.spec;
+    s.model = m_config.model;
+    if (!m_pictureData.isEmpty())
+        s.picturePath = m_embeddedLabel;
+    m_building = true;
+    m_text->setPlainText(s.text);
+    m_sample->setText(formatRecordText(tpl.sample));
+    m_artworkKind->setCurrentIndex(std::max(0, m_artworkKind->findData(int(s.codeType))));
+    m_artworkData->setText(s.codeData);
+    m_building = false;
+    applySpec(s);
+    QString note = tr("Template \"%1\" opened").arg(tpl.name);
+    if (!m_extraArtwork.isEmpty())
+        note += tr(" — %n further artwork element(s) kept as they are", nullptr,
+                   int(m_extraArtwork.size()));
+    statusBar()->showMessage(note, 8000);
+}
+
 void MainWindow::chooseArtwork()
 {
     const QString path = QFileDialog::getOpenFileName(
-        this, tr("Choose a picture"), QDir::homePath(),
+        this, tr("Choose a picture"), dialogDir(QStringLiteral("artwork")),
         tr("Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.svg)"));
     if (!path.isEmpty()) {
         m_picturePath->setText(path);
@@ -846,7 +962,8 @@ void MainWindow::savePdf()
 {
     const QString path = QFileDialog::getSaveFileName(
         this, tr("Save label"),
-        QDir::homePath() + QStringLiteral("/label.pdf"), QStringLiteral("PDF (*.pdf)"));
+        QDir(dialogDir(QStringLiteral("exports"))).filePath(QStringLiteral("label.pdf")),
+        QStringLiteral("PDF (*.pdf)"));
     if (path.isEmpty())
         return;
     writePdf(path, m_spec, m_layout);
