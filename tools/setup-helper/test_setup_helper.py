@@ -44,7 +44,8 @@ case "$prop" in
 esac
 ''',
     "sdptool": '#!/bin/sh\necho "sdptool $*" >> "$FAKE/commands.log"\n[ -e "$FAKE/no-sdp" ] || echo "    Channel: 1"\n',
-    "systemctl": '#!/bin/sh\necho "systemctl $*" >> "$FAKE/commands.log"\n[ "$1" = is-active ] && echo active\nexit 0\n',
+    "systemctl": '#!/bin/sh\necho "systemctl $*" >> "$FAKE/commands.log"\n[ "$1" = is-active ] && echo active\n'
+                 'if [ "$1" = is-enabled ]; then [ -e "$FAKE/unit-disabled" ] && echo disabled || echo enabled; fi\nexit 0\n',
     "lpstat": '#!/bin/sh\necho "lpstat $*" >> "$FAKE/commands.log"\n[ -e "$FAKE/queue" ] && echo "printer $2 is idle." && exit 0\nexit 1\n',
     # The line openSUSE's CUPS prints for the ChickenParts driver's PPD
     # (ppd/Brother-PT-D610BT-ptouch-pt.ppd in /usr/share/cups/model/ptouch-driver/).
@@ -188,6 +189,9 @@ class HelperTest(unittest.TestCase):
         commands = self.log("commands.log")
         self.assertIn(f"sdptool -i hci1 search --bdaddr {PRINTER} SP", commands)
         self.assertIn("systemctl restart ptouch-rfcomm.service", commands)
+        # The sandboxed helper cannot enable units; the host enables it once.
+        self.assertNotIn("systemctl enable", commands)
+        self.assertFalse(any("warning" in s for s in reply["steps"]))
         self.assertIn("-o pdftops-renderer-default=gs", commands)
         self.assertIn("lpadmin -p PT-D610BT -E -v rfcomm:/dev/rfcomm0 -m "
                       "ptouch-driver/Brother-PT-D610BT-ptouch-pt.ppd", commands)
@@ -213,6 +217,15 @@ class HelperTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.etc, "rfcomm.env")))
         self.assertTrue(self.ask({"op": "setup", "mac": PRINTER, "channel": 2})["ok"])
 
+    def test_setup_warns_when_the_host_did_not_enable_the_port_unit(self):
+        open(os.path.join(self.dir, "unit-disabled"), "w").close()
+        self.ask({"op": "scan", "seconds": 1})
+        self.ask({"op": "pair", "mac": PRINTER})
+        reply = self.ask({"op": "setup", "mac": PRINTER})
+        self.assertTrue(reply["ok"])
+        self.assertTrue(any("not enabled" in s for s in reply["steps"]))
+        self.assertFalse(self.ask({"op": "status"})["rfcomm"]["service_enabled"])
+
     def test_forget_undoes_setup_and_pairing(self):
         self.ask({"op": "scan", "seconds": 1})
         self.ask({"op": "pair", "mac": PRINTER})
@@ -222,6 +235,8 @@ class HelperTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.etc, "rfcomm.env")))
         self.assertIn("lpadmin -x PT-D610BT", self.log("commands.log"))
         self.assertIn(f"remove {PRINTER}", self.log("bluetoothctl.log"))
+        self.assertIn("systemctl stop ptouch-rfcomm.service", self.log("commands.log"))
+        self.assertNotIn("systemctl disable", self.log("commands.log"))
         self.assertIn("scan first", self.ask({"op": "pair", "mac": PRINTER})["error"])
 
 
