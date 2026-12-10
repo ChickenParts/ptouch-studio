@@ -26,6 +26,7 @@ private slots:
     void scan();
     void pair();
     void runSystemSetup();
+    void runHelperSetup(const QString &mac, const QString &model);
 
 private:
     // Everything the wizard needs to know about the chosen printer, whichever

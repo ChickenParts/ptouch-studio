@@ -1,0 +1,15 @@
+# The setup helper's socket. Only its owner can connect (SocketMode=0600); on a
+# Coop host that is the rootless container user that runs the designer.
+[Unit]
+Description=P-touch Studio setup helper socket
+
+[Socket]
+ListenStream=/run/coop/ptouch-setup/helper.sock
+SocketUser=blanham
+SocketGroup=root
+SocketMode=0600
+DirectoryMode=0700
+Accept=no
+
+[Install]
+WantedBy=sockets.target

@@ -3,12 +3,15 @@
 #include "Config.h"
 #include "Log.h"
 #include "Sdp.h"
+#include "SetupHelper.h"
 #include "Status.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QMap>
 #include <QProcess>
 #include <QRegularExpression>
@@ -17,6 +20,7 @@
 #include <QTextStream>
 #include <QThread>
 
+#include <algorithm>
 #include <unistd.h>
 
 namespace ptouch {
@@ -265,9 +269,44 @@ QString cupsBackendDir()
     return QStringLiteral("/usr/lib/cups/backend");
 }
 
+// Helper mode: the host owns pairing, the port and the queue, so the state comes
+// from ptouch-setup-helper; only `lp` is looked for locally.
+static SetupState checkSetupViaHelper(const Config &cfg)
+{
+    SetupState s;
+    s.link = Link::Bluetooth;
+    s.model = cfg.model;
+    const QJsonObject r = setupHelperRequest({{QStringLiteral("op"), QStringLiteral("status")}}, 30000);
+    if (!r.value(QStringLiteral("ok")).toBool()) {
+        log::field(QStringLiteral("setup helper status"), r.value(QStringLiteral("error")).toString());
+        return s;
+    }
+    const QJsonObject device = r.value(QStringLiteral("device")).toObject();
+    const QJsonObject rfcomm = r.value(QStringLiteral("rfcomm")).toObject();
+    const QJsonObject queue = r.value(QStringLiteral("queue")).toObject();
+    s.haveBluetoothctl = s.haveRfcomm = true;       // on the host, behind the helper
+    s.haveLp = !QStandardPaths::findExecutable(QStringLiteral("lp")).isEmpty();
+    s.haveDriver = !queue.value(QStringLiteral("driver")).toString().isEmpty();
+    s.mac = device.value(QStringLiteral("mac")).toString();
+    s.paired = device.value(QStringLiteral("paired")).toBool();
+    if (s.model.isEmpty())
+        s.model = modelFromName(device.value(QStringLiteral("name")).toString());
+    s.udevRule = s.systemdUnit = s.cupsBackend = true;  // installed with the helper
+    s.rfcommActive = rfcomm.value(QStringLiteral("service_active")).toBool();
+    s.channel = rfcomm.value(QStringLiteral("channel")).toInt();
+    s.device = rfcomm.value(QStringLiteral("device")).toString();
+    // The port is opened by the CUPS backend on the host, not by this process.
+    s.devicePresent = s.deviceAccessible = rfcomm.value(QStringLiteral("bound")).toBool();
+    s.queue = queue.value(QStringLiteral("name")).toString();
+    s.queuePresent = queue.value(QStringLiteral("present")).toBool();
+    return s;
+}
+
 SetupState checkSetup()
 {
     const Config cfg = Config::load();
+    if (setupHelperEnabled())
+        return checkSetupViaHelper(cfg);
     SetupState s;
     s.device = cfg.device;
     s.queue = cfg.printer;
@@ -315,6 +354,24 @@ SetupState checkSetup()
 
 QList<Device> scanForPrinters(int seconds)
 {
+    if (setupHelperEnabled()) {
+        const int capped = std::clamp(seconds, 1, 20);
+        const QJsonObject r = setupHelperRequest(
+            {{QStringLiteral("op"), QStringLiteral("scan")}, {QStringLiteral("seconds"), capped}},
+            (capped + 40) * 1000);
+        QList<Device> devices;
+        if (!r.value(QStringLiteral("ok")).toBool()) {
+            log::field(QStringLiteral("setup helper scan"), r.value(QStringLiteral("error")).toString());
+            return devices;
+        }
+        for (const QJsonValue &v : r.value(QStringLiteral("devices")).toArray()) {
+            const QJsonObject d = v.toObject();
+            const QString name = d.value(QStringLiteral("name")).toString();
+            devices.append({d.value(QStringLiteral("mac")).toString(), name, modelFromName(name)});
+        }
+        return devices;
+    }
+
     QProcess scan;
     scan.start(QStringLiteral("bluetoothctl"),
                {QStringLiteral("--timeout"), QString::number(seconds), QStringLiteral("scan"),
@@ -350,6 +407,17 @@ QList<Device> scanForPrinters(int seconds)
 
 bool pairDevice(const QString &mac, QString *output)
 {
+    if (setupHelperEnabled()) {
+        const QJsonObject r = setupHelperRequest(
+            {{QStringLiteral("op"), QStringLiteral("pair")}, {QStringLiteral("mac"), mac}}, 120000);
+        if (output) {
+            *output = r.value(QStringLiteral("detail")).toString();
+            if (!r.value(QStringLiteral("ok")).toBool())
+                *output += QLatin1Char('\n') + r.value(QStringLiteral("error")).toString();
+        }
+        return r.value(QStringLiteral("ok")).toBool();
+    }
+
     // Scan briefly so the adapter knows about the device.
     QProcess scan;
     scan.start(QStringLiteral("bluetoothctl"),

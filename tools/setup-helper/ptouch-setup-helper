@@ -1,0 +1,372 @@
+#!/usr/bin/python3 -I
+"""ptouch-setup-helper: the privileged half of "set up the printer", for a
+P-touch Studio that runs without root (for example in a rootless container).
+
+It answers one JSON request per line on a unix socket handed over by systemd
+(ptouch-setup-helper.socket) and does only these things, on one configured
+Bluetooth adapter, for printers whose name matches one configured pattern:
+
+  {"op": "status"}                       adapter, device, port and queue state
+  {"op": "scan", "seconds": 12}          find matching printers in range
+  {"op": "pair", "mac": "AA:BB:..."}     pair and trust a printer the last scan found
+  {"op": "setup", "mac": "...", "channel": 0}
+                                         bind /dev/rfcommN to its serial port and
+                                         create the CUPS queue (channel 0: ask SDP)
+  {"op": "forget", "mac": "..."}         undo setup and remove the pairing
+
+Every reply is one JSON line: {"ok": true, ...} or {"ok": false, "error": "..."}.
+Nothing else is reachable: no shell, no arbitrary bluetoothctl command, no other
+adapter. Every value that reaches a command line is validated first, and every
+command is a fixed argument list. Each operation is logged to the journal.
+
+Configuration: /etc/ptouch/setup-helper.env (KEY=VALUE lines), see
+setup-helper.env.example. MIT licence, as the rest of P-touch Studio.
+"""
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+MAC_RE = re.compile(r"^[0-9A-F]{2}(?::[0-9A-F]{2}){5}$")
+ADAPTER_RE = re.compile(r"^hci[0-9]{1,2}$")
+QUEUE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+PIN_RE = re.compile(r"^[0-9]{4,16}$")
+MAX_REQUEST = 4096
+SCAN_MEMORY_SECONDS = 600
+# Tests shorten bluetoothctl's pauses; set only from the service's environment.
+PAUSE_SCALE = float(os.environ.get("PTOUCH_HELPER_PAUSE_SCALE", "1"))
+OPS = {"status": set(), "scan": {"seconds"}, "pair": {"mac"}, "setup": {"mac", "channel"}, "forget": {"mac"}}
+
+
+class Refused(Exception):
+    """A request the helper will not carry out; the message goes back to the caller."""
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+def read_env(path):
+    values = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    key, value = line.split("=", 1)
+                    values[key.strip()] = value.strip().strip('"')
+    except FileNotFoundError:
+        pass
+    return values
+
+
+class Config:
+    def __init__(self, etc):
+        self.etc = etc
+        env = read_env(os.path.join(etc, "setup-helper.env"))
+        self.adapter = env.get("PTOUCH_ADAPTER", "")
+        self.adapter_address = env.get("PTOUCH_ADAPTER_ADDRESS", "").upper()
+        self.name_pattern = re.compile(env.get("PTOUCH_NAME_PATTERN", r"^PT-D610BT"))
+        self.model = env.get("PTOUCH_MODEL", "PT-D610BT")
+        self.queue = env.get("PTOUCH_QUEUE", "PT-D610BT")
+        self.rfcomm_index = int(env.get("PTOUCH_RFCOMM_INDEX", "0"))
+        self.pin = env.get("PTOUCH_PIN", "")
+        self.allowed_uids = {int(u) for u in env.get("PTOUCH_ALLOWED_UIDS", "0").split(",") if u.strip()}
+        if not ADAPTER_RE.match(self.adapter):
+            raise SystemExit("PTOUCH_ADAPTER must be like hci1")
+        if not MAC_RE.match(self.adapter_address):
+            raise SystemExit("PTOUCH_ADAPTER_ADDRESS must be the adapter's address (AA:BB:CC:DD:EE:FF)")
+        if not QUEUE_RE.match(self.queue) or not QUEUE_RE.match(self.model):
+            raise SystemExit("PTOUCH_QUEUE and PTOUCH_MODEL must be plain names")
+        if not 0 <= self.rfcomm_index <= 31:
+            raise SystemExit("PTOUCH_RFCOMM_INDEX must be 0..31")
+        if self.pin and not PIN_RE.match(self.pin):
+            raise SystemExit("PTOUCH_PIN must be 4-16 digits")
+
+    @property
+    def device(self):
+        return f"/dev/rfcomm{self.rfcomm_index}"
+
+    @property
+    def rfcomm_env(self):
+        return os.path.join(self.etc, "rfcomm.env")
+
+
+def run(argv, timeout=30, stdin=None):
+    """Runs a fixed argument list; returns (exit code, combined output)."""
+    try:
+        p = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+    except subprocess.TimeoutExpired as e:
+        return 124, f"{argv[0]}: timed out after {timeout} s {e.stdout or ''}"
+    except FileNotFoundError:
+        return 127, f"{argv[0]}: not installed"
+
+
+def object_path(adapter, mac):
+    return f"/org/bluez/{adapter}/dev_{mac.replace(':', '_')}"
+
+
+def bluez_property(path, interface, name):
+    code, out = run(["busctl", "get-property", "org.bluez", path, interface, name], timeout=10)
+    if code != 0:
+        return None
+    parts = out.strip().split(" ", 1)  # 'b true' or 's "PT-D610BT1234"'
+    if len(parts) != 2:
+        return None
+    kind, value = parts
+    if kind == "b":
+        return value == "true"
+    if kind == "s":
+        return value.strip('"')
+    return value
+
+
+def bluetoothctl(cfg, lines, waits, timeout):
+    """One bluetoothctl session on the configured adapter. `lines` are sent one by
+    one, each followed by its pause in `waits` (seconds). Every line is built from
+    validated values only."""
+    script = [f"select {cfg.adapter_address}"] + lines + ["quit"]
+    pauses = [0.5] + waits + [0]
+    proc = subprocess.Popen(["bluetoothctl", "--agent", "NoInputNoOutput"], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        for line, pause in zip(script, pauses):
+            proc.stdin.write(line + "\n")
+            proc.stdin.flush()
+            time.sleep(pause * PAUSE_SCALE)
+        out, _ = proc.communicate(timeout=timeout)
+    except (subprocess.TimeoutExpired, BrokenPipeError):
+        proc.kill()
+        out, _ = proc.communicate()
+    return re.sub(r"\x1b\[[0-9;]*[A-Za-z]|\r", "", out or "")
+
+
+def parse_devices(output, pattern):
+    found = {}
+    for m in re.finditer(r"Device ((?:[0-9A-F]{2}:){5}[0-9A-F]{2}) (.+)", output):
+        mac, name = m.group(1), m.group(2).strip()
+        if pattern.search(name):
+            found[mac] = name
+    return found
+
+
+def sdp_channel(cfg, mac):
+    code, out = run(["sdptool", "-i", cfg.adapter, "search", "--bdaddr", mac, "SP"], timeout=30)
+    m = re.search(r"Channel:\s*([0-9]+)", out)
+    if code == 0 and m and 1 <= int(m.group(1)) <= 30:
+        return int(m.group(1))
+    return 0
+
+
+def find_ppd(model):
+    code, out = run(["lpinfo", "-m"], timeout=30)
+    if code != 0:
+        return None
+    for line in out.splitlines():
+        ppd, _, description = line.partition(" ")
+        if model.lower() in description.lower() and "ptouch" in (ppd + description).lower().replace("-", ""):
+            return ppd
+    return None
+
+
+class Helper:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.seen = {}  # mac -> (name, time) from the last scans
+
+    def handle(self, raw):
+        try:
+            request = json.loads(raw)
+        except ValueError:
+            raise Refused("request is not JSON")
+        if not isinstance(request, dict) or request.get("op") not in OPS:
+            raise Refused(f"op must be one of {', '.join(sorted(OPS))}")
+        op = request["op"]
+        extra = set(request) - {"op"} - OPS[op]
+        if extra:
+            raise Refused(f"unexpected field(s) for {op}: {', '.join(sorted(extra))}")
+        if "mac" in OPS[op]:
+            mac = request.get("mac")
+            if not isinstance(mac, str) or not MAC_RE.match(mac.upper()):
+                raise Refused("mac must look like AA:BB:CC:DD:EE:FF")
+            request["mac"] = mac.upper()
+        return getattr(self, f"op_{op}")(request)
+
+    def op_status(self, _request):
+        cfg = self.cfg
+        adapter_path = f"/org/bluez/{cfg.adapter}"
+        conf = read_env(cfg.rfcomm_env)
+        mac = conf.get("PTOUCH_MAC", "")
+        device = None
+        if MAC_RE.match(mac):
+            path = object_path(cfg.adapter, mac)
+            device = {"mac": mac, "name": bluez_property(path, "org.bluez.Device1", "Name"),
+                      "paired": bool(bluez_property(path, "org.bluez.Device1", "Paired")),
+                      "trusted": bool(bluez_property(path, "org.bluez.Device1", "Trusted")),
+                      "connected": bool(bluez_property(path, "org.bluez.Device1", "Connected"))}
+        unit_code, unit_out = run(["systemctl", "is-active", "ptouch-rfcomm.service"], timeout=10)
+        queue_code, queue_out = run(["lpstat", "-p", cfg.queue], timeout=10)
+        return {"ok": True,
+                "adapter": {"name": cfg.adapter, "address": cfg.adapter_address,
+                            "powered": bool(bluez_property(adapter_path, "org.bluez.Adapter1", "Powered"))},
+                "device": device,
+                "rfcomm": {"device": cfg.device, "channel": int(conf.get("PTOUCH_CHANNEL", "0") or 0),
+                           "service_active": unit_out.strip() == "active", "bound": os.path.exists(cfg.device)},
+                "queue": {"name": cfg.queue, "present": queue_code == 0, "state": queue_out.strip()[:300],
+                          "driver": find_ppd(cfg.model)}}
+
+    def op_scan(self, request):
+        seconds = request.get("seconds", 12)
+        if not isinstance(seconds, int) or isinstance(seconds, bool) or not 1 <= seconds <= 20:
+            raise Refused("seconds must be a whole number from 1 to 20")
+        out = bluetoothctl(self.cfg, ["power on", "scan on", "scan off", "devices"], [1, seconds, 1, 1],
+                           timeout=seconds + 20)
+        found = parse_devices(out, self.cfg.name_pattern)
+        now = time.monotonic()
+        for mac, name in found.items():
+            self.seen[mac] = (name, now)
+        log(f"scan on {self.cfg.adapter}: {len(found)} matching device(s)")
+        return {"ok": True, "devices": [{"mac": m, "name": n} for m, n in sorted(found.items())]}
+
+    def require_seen(self, mac):
+        name, when = self.seen.get(mac, (None, 0))
+        if name is None or time.monotonic() - when > SCAN_MEMORY_SECONDS:
+            raise Refused("scan first: only a printer found by a recent scan can be paired")
+        return name
+
+    def op_pair(self, request):
+        mac = request["mac"]
+        name = self.require_seen(mac)
+        lines, waits = ["scan on", "scan off", f"pair {mac}"], [6, 1, 25]
+        if self.cfg.pin:
+            lines.append(self.cfg.pin)  # answered only if the printer asks for a PIN
+            waits.append(3)
+        lines += [f"trust {mac}", f"info {mac}"]
+        waits += [2, 1]
+        out = bluetoothctl(self.cfg, lines, waits, timeout=70)
+        path = object_path(self.cfg.adapter, mac)
+        paired = bool(bluez_property(path, "org.bluez.Device1", "Paired"))
+        trusted = bool(bluez_property(path, "org.bluez.Device1", "Trusted"))
+        log(f"pair {mac} ({name}) on {self.cfg.adapter}: paired={paired} trusted={trusted}")
+        tail = "\n".join(l for l in out.splitlines() if re.search(r"pair|trust|fail|error|pin|passkey", l, re.I))[-1500:]
+        if not paired:
+            return {"ok": False, "error": "pairing did not complete", "detail": tail}
+        return {"ok": True, "paired": paired, "trusted": trusted, "detail": tail}
+
+    def op_setup(self, request):
+        cfg, mac = self.cfg, request["mac"]
+        channel = request.get("channel", 0)
+        if not isinstance(channel, int) or isinstance(channel, bool) or not 0 <= channel <= 30:
+            raise Refused("channel must be 0 (look it up) or 1..30")
+        if not bluez_property(object_path(cfg.adapter, mac), "org.bluez.Device1", "Paired"):
+            raise Refused("pair the printer first")
+        steps = []
+        if channel == 0:
+            channel = sdp_channel(cfg, mac)
+            if channel == 0:
+                return {"ok": False, "error": "the printer did not report a serial port (SDP); is it switched on?"}
+            steps.append(f"serial port on channel {channel} (SDP)")
+        os.makedirs(cfg.etc, exist_ok=True)
+        tmp = cfg.rfcomm_env + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("# written by ptouch-setup-helper\n"
+                    f"PTOUCH_MAC={mac}\nPTOUCH_ADAPTER={cfg.adapter}\n"
+                    f"PTOUCH_RFCOMM_INDEX={cfg.rfcomm_index}\nPTOUCH_CHANNEL={channel}\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, cfg.rfcomm_env)
+        steps.append(f"wrote {cfg.rfcomm_env}")
+        run(["systemctl", "enable", "ptouch-rfcomm.service"], timeout=30)
+        code, out = run(["systemctl", "restart", "ptouch-rfcomm.service"], timeout=30)
+        if code != 0:
+            return {"ok": False, "error": "the RFCOMM port service did not start", "detail": out[-1500:], "steps": steps}
+        steps.append(f"bound {cfg.device}")
+        ppd = find_ppd(cfg.model)
+        if not ppd:
+            return {"ok": False, "error": f"no P-touch driver for {cfg.model} is installed; pairing and the port are ready",
+                    "steps": steps}
+        code, out = run(["lpadmin", "-p", cfg.queue, "-E", "-v", f"rfcomm:{cfg.device}", "-m", ppd,
+                         "-D", f"Brother {cfg.model} (Bluetooth)", "-L", "Bluetooth"], timeout=60)
+        if code != 0:
+            return {"ok": False, "error": "lpadmin refused the queue", "detail": out[-1500:], "steps": steps}
+        run(["cupsenable", cfg.queue], timeout=20)
+        run(["cupsaccept", cfg.queue], timeout=20)
+        steps.append(f"queue {cfg.queue} using {ppd}")
+        log(f"setup {mac}: " + "; ".join(steps))
+        return {"ok": True, "channel": channel, "device": cfg.device, "queue": cfg.queue, "steps": steps}
+
+    def op_forget(self, request):
+        cfg, mac = self.cfg, request["mac"]
+        steps = []
+        if read_env(cfg.rfcomm_env).get("PTOUCH_MAC", "") == mac:
+            run(["systemctl", "disable", "--now", "ptouch-rfcomm.service"], timeout=30)
+            os.remove(cfg.rfcomm_env)
+            steps.append(f"released {cfg.device}")
+            if run(["lpstat", "-p", cfg.queue], timeout=10)[0] == 0:
+                run(["lpadmin", "-x", cfg.queue], timeout=30)
+                steps.append(f"removed queue {cfg.queue}")
+        bluetoothctl(cfg, [f"untrust {mac}", f"remove {mac}"], [1, 2], timeout=20)
+        steps.append(f"removed pairing of {mac}")
+        self.seen.pop(mac, None)
+        log(f"forget {mac}: " + "; ".join(steps))
+        return {"ok": True, "steps": steps}
+
+
+def peer_uid(conn):
+    creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    return struct.unpack("3i", creds)[1]
+
+
+def serve(listener, helper):
+    while True:
+        conn, _ = listener.accept()
+        with conn:
+            conn.settimeout(120)
+            try:
+                uid = peer_uid(conn)
+                if uid not in helper.cfg.allowed_uids:
+                    log(f"refused connection from uid {uid}")
+                    conn.sendall(b'{"ok": false, "error": "not allowed"}\n')
+                    continue
+                buf = b""
+                while b"\n" not in buf and len(buf) <= MAX_REQUEST:
+                    chunk = conn.recv(1024)
+                    if not chunk:
+                        break
+                    buf += chunk
+                if len(buf) > MAX_REQUEST:
+                    reply = {"ok": False, "error": "request too long"}
+                else:
+                    raw = buf.split(b"\n", 1)[0].decode("utf-8", "replace")
+                    try:
+                        reply = helper.handle(raw)
+                    except Refused as e:
+                        log(f"refused: {e}")
+                        reply = {"ok": False, "error": str(e)}
+                conn.sendall(json.dumps(reply).encode() + b"\n")
+            except (OSError, ValueError) as e:
+                log(f"connection error: {e}")
+
+
+def main():
+    cfg = Config(os.environ.get("PTOUCH_HELPER_ETC", "/etc/ptouch"))
+    helper = Helper(cfg)
+    if os.environ.get("LISTEN_FDS") == "1" and os.environ.get("LISTEN_PID") == str(os.getpid()):
+        listener = socket.socket(fileno=3)
+    elif len(sys.argv) == 2:  # for tests: ptouch-setup-helper /path/to/socket
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(sys.argv[1])
+        listener.listen(4)
+    else:
+        raise SystemExit("start through ptouch-setup-helper.socket (or give a socket path for testing)")
+    log(f"ptouch-setup-helper: adapter {cfg.adapter} ({cfg.adapter_address}), "
+        f"printers matching {cfg.name_pattern.pattern}, queue {cfg.queue}")
+    serve(listener, helper)
+
+
+if __name__ == "__main__":
+    main()
