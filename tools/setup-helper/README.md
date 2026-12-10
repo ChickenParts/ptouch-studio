@@ -37,6 +37,7 @@ The protocol is one JSON request per line and one JSON reply per line. These are
 - `ptouch-setup.tmpfiles.conf`: creates the socket directory owned by that user. If systemd created it, root would own it and the user could not reach the socket.
 - `ptouch-rfcomm.service`: the port. Install it in `/etc/systemd/system/`.
 - `setup-helper.env.example`: copy it to `/etc/ptouch/setup-helper.env` and set the adapter and its address.
+- The driver: ChickenParts/printer-driver-ptouch (GPL, a separate repository) has `rastertoptch` and a pre-generated PT-D610BT PPD (`ppd/`, with install notes). Without it, setup still pairs the printer and binds the port, then says the driver is missing.
 - The CUPS backend `rfcomm` is built from `src/CupsBackend.cpp`. It is plain C++ with no Qt: `g++ -O2 -o rfcomm src/CupsBackend.cpp`. Install it in the CUPS backend directory, mode 0700, owned by root.
 
 ## Tests

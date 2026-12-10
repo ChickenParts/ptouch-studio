@@ -46,7 +46,9 @@ esac
     "sdptool": '#!/bin/sh\necho "sdptool $*" >> "$FAKE/commands.log"\n[ -e "$FAKE/no-sdp" ] || echo "    Channel: 1"\n',
     "systemctl": '#!/bin/sh\necho "systemctl $*" >> "$FAKE/commands.log"\n[ "$1" = is-active ] && echo active\nexit 0\n',
     "lpstat": '#!/bin/sh\necho "lpstat $*" >> "$FAKE/commands.log"\n[ -e "$FAKE/queue" ] && echo "printer $2 is idle." && exit 0\nexit 1\n',
-    "lpinfo": '#!/bin/sh\n[ -e "$FAKE/no-driver" ] && exit 0\necho "ptouch-driver:0/ppd/ptouch-driver/Brother-PT-D610BT-ptouch-pt.ppd Brother PT-D610BT Foomatic/ptouch-pt"\n',
+    # The line openSUSE's CUPS prints for the ChickenParts driver's PPD
+    # (ppd/Brother-PT-D610BT-ptouch-pt.ppd in /usr/share/cups/model/ptouch-driver/).
+    "lpinfo": '#!/bin/sh\n[ -e "$FAKE/no-driver" ] && exit 0\necho "ptouch-driver/Brother-PT-D610BT-ptouch-pt.ppd Brother PT-D610BT Foomatic/ptouch-pt (recommended)"\n',
     "lpadmin": '#!/bin/sh\necho "lpadmin $*" >> "$FAKE/commands.log"\ntouch "$FAKE/queue"\n',
     "cupsenable": '#!/bin/sh\necho "cupsenable $*" >> "$FAKE/commands.log"\n',
     "cupsaccept": '#!/bin/sh\necho "cupsaccept $*" >> "$FAKE/commands.log"\n',
@@ -186,8 +188,9 @@ class HelperTest(unittest.TestCase):
         commands = self.log("commands.log")
         self.assertIn(f"sdptool -i hci1 search --bdaddr {PRINTER} SP", commands)
         self.assertIn("systemctl restart ptouch-rfcomm.service", commands)
+        self.assertIn("-o pdftops-renderer-default=gs", commands)
         self.assertIn("lpadmin -p PT-D610BT -E -v rfcomm:/dev/rfcomm0 -m "
-                      "ptouch-driver:0/ppd/ptouch-driver/Brother-PT-D610BT-ptouch-pt.ppd", commands)
+                      "ptouch-driver/Brother-PT-D610BT-ptouch-pt.ppd", commands)
         status = self.ask({"op": "status"})
         self.assertEqual(PRINTER, status["device"]["mac"])
         self.assertTrue(status["device"]["paired"] and status["queue"]["present"] and status["rfcomm"]["service_active"])

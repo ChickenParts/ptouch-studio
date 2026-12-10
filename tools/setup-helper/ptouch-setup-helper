@@ -290,7 +290,11 @@ class Helper:
             return {"ok": False, "error": f"no P-touch driver for {cfg.model} is installed; pairing and the port are ready",
                     "steps": steps}
         code, out = run(["lpadmin", "-p", cfg.queue, "-E", "-v", f"rfcomm:{cfg.device}", "-m", ppd,
-                         "-D", f"Brother {cfg.model} (Bluetooth)", "-L", "Bluetooth"], timeout=60)
+                         "-D", f"Brother {cfg.model} (Bluetooth)", "-L", "Bluetooth",
+                         # foomatic-rip turns PDF into PostScript with poppler's
+                         # pdftops unless told to use Ghostscript, which the
+                         # driver needs anyway; without pdftops the job is empty.
+                         "-o", "pdftops-renderer-default=gs"], timeout=60)
         if code != 0:
             return {"ok": False, "error": "lpadmin refused the queue", "detail": out[-1500:], "steps": steps}
         run(["cupsenable", cfg.queue], timeout=20)
