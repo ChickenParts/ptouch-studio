@@ -34,6 +34,7 @@ The protocol is one JSON request per line and one JSON reply per line. These are
 
 - `ptouch-setup-helper`: the helper. Python 3 standard library only. Install it at `/usr/libexec/ptouch-studio/ptouch-setup-helper`, mode 0755, owned by root.
 - `ptouch-setup-helper.socket` / `.service`: socket-activated, the service runs as root with systemd sandboxing. Edit `SocketUser` and the path for your host.
+- `ptouch-setup.tmpfiles.conf`: creates the socket directory owned by that user. If systemd created it, root would own it and the user could not reach the socket.
 - `ptouch-rfcomm.service`: the port. Install it in `/etc/systemd/system/`.
 - `setup-helper.env.example`: copy it to `/etc/ptouch/setup-helper.env` and set the adapter and its address.
 - The CUPS backend `rfcomm` is built from `src/CupsBackend.cpp`. It is plain C++ with no Qt: `g++ -O2 -o rfcomm src/CupsBackend.cpp`. Install it in the CUPS backend directory, mode 0700, owned by root.
