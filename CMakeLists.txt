@@ -43,6 +43,7 @@ add_library(ptouch-core STATIC
     src/Config.cpp
     src/Printer.cpp
     src/Provision.cpp
+    src/SetupHelper.cpp
     src/Sdp.cpp
     src/Log.cpp)
 target_include_directories(ptouch-core PUBLIC src ${CMAKE_CURRENT_BINARY_DIR})
