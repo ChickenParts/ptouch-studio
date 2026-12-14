@@ -32,7 +32,9 @@ the device directly — before every print.
 - **Pictures, QR codes and barcodes** beside the text, on either side and scaled
   to the printable height. Barcodes are sized by module width rather than by the
   space available — a bar squeezed below a quarter millimetre is unreadable, and
-  the application says so before the tape is spent.
+  the application says so before the tape is spent. QR modules are whole
+  printer dots, drawn without smoothing, as large as still leaves three modules
+  of blank around the code (the tape edge counts).
 - **Batch printing** from a list: one label per line, `|` splits lines within a
   label. Combined with a single cut at the end this is the cheap way to label a
   whole shelf.
