@@ -46,6 +46,13 @@ Align alignFromString(const QString &value)
     return Align::Center;
 }
 
+VAlign valignFromString(const QString &value)
+{
+    if (value.startsWith(QStringLiteral("t"), Qt::CaseInsensitive)) return VAlign::Top;
+    if (value.startsWith(QStringLiteral("b"), Qt::CaseInsensitive)) return VAlign::Bottom;
+    return VAlign::Center;
+}
+
 int cmdStatus(const QStringList &args)
 {
     QCommandLineParser p;
@@ -107,6 +114,15 @@ int cmdPrint(const QStringList &args)
     p.addOption({{QStringLiteral("a"), QStringLiteral("align")},
                  QStringLiteral("left | center | right"), QStringLiteral("value"),
                  QStringLiteral("center")});
+    p.addOption({QStringLiteral("image-size"),
+                 QStringLiteral("picture height in % of the printable height (10-100)"),
+                 QStringLiteral("percent"), QStringLiteral("100")});
+    p.addOption({QStringLiteral("line-sizes"),
+                 QStringLiteral("size of each line in %, e.g. \"100,50\"; later lines repeat the last"),
+                 QStringLiteral("list")});
+    p.addOption({QStringLiteral("valign"),
+                 QStringLiteral("top | center | bottom"), QStringLiteral("value"),
+                 QStringLiteral("center")});
     p.addOption({{QStringLiteral("m"), QStringLiteral("margin")},
                  QStringLiteral("side margin in mm"), QStringLiteral("mm"),
                  QStringLiteral("3")});
@@ -157,6 +173,8 @@ int cmdPrint(const QStringList &args)
     spec.bold = !p.isSet(QStringLiteral("plain"));
     spec.italic = p.isSet(QStringLiteral("italic"));
     spec.align = alignFromString(p.value(QStringLiteral("align")));
+    spec.valign = valignFromString(p.value(QStringLiteral("valign")));
+    spec.lineScales = parseLineScales(p.value(QStringLiteral("line-sizes")));
     spec.marginMm = p.value(QStringLiteral("margin")).toDouble();
     spec.copies = std::max(1, p.value(QStringLiteral("copies")).toInt());
     spec.frame = p.isSet(QStringLiteral("frame"));
@@ -165,6 +183,7 @@ int cmdPrint(const QStringList &args)
     spec.model = cfg.model;
 
     spec.picturePath = p.value(QStringLiteral("image"));
+    spec.pictureScale = p.value(QStringLiteral("image-size")).toDouble() / 100.0;
     if (p.isSet(QStringLiteral("qr"))) {
         spec.codeType = CodeType::Qr;
         spec.codeData = p.value(QStringLiteral("qr"));
@@ -173,7 +192,10 @@ int cmdPrint(const QStringList &args)
         spec.codeData = p.value(QStringLiteral("barcode"));
     }
     if (p.isSet(QStringLiteral("artwork-right")))
+    {
         spec.artworkSide = Spec::Side::Right;
+        spec.pictureSide = Spec::Side::Right;
+    }
 
     if (p.isSet(QStringLiteral("size"))) {
         spec.autoSize = false;

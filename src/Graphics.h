@@ -14,6 +14,9 @@ enum class CodeType {
     Qr,        // needs libqrencode at build time
 };
 
+// Quiet zone, in modules, that renderCode() puts around a QR code.
+constexpr int QrQuietModules = 4;
+
 // Whether this build can produce QR codes.
 bool qrAvailable();
 

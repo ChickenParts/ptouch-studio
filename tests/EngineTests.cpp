@@ -17,6 +17,7 @@
 
 #include <cerrno>
 #include <cmath>
+#include <utility>
 #include <cstdio>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -259,9 +260,180 @@ void testArtwork()
         check(!lqr.artwork.isNull(), "QR code is rendered");
         check(lqr.artwork.width() == lqr.artwork.height(), "QR code is square");
         checkNear(lqr.artworkWidth, qr.printablePt(), 1.0, "QR code fills the tape height");
+
+        // On 24 mm tape the blank edges and the side margin give more than four
+        // modules of clearance, so the drawn quiet zone is dropped and the code
+        // grows; on 12 mm tape the thin edge does not, and it is kept.
+        const QImage raw = renderCode(CodeType::Qr, qr.codeData);
+        check(lqr.artwork.width() == raw.width() - 2 * QrQuietModules,
+              "24 mm: quiet zone left to the blank tape edge");
+        Spec narrow = qr;
+        narrow.tapeMm = 12.0;
+        const Layout ln = computeLayout(narrow);
+        check(ln.artwork.width() > raw.width() - 2 * QrQuietModules,
+              "12 mm: part of the quiet zone is kept");
+        Spec framed = qr;
+        framed.frame = true;
+        check(computeLayout(framed).artwork.width() == raw.width(),
+              "with a frame the full quiet zone is kept");
     } else {
         std::printf("skipped: built without libqrencode\n");
     }
+}
+
+void testBlankLinesDoNotShiftText()
+{
+    // A stray newline before or after the text must neither shrink it nor push
+    // it off-centre: the ink stays centred in the printable strip.
+    Spec plain;
+    plain.tapeMm = 24.0;
+    plain.text = QStringLiteral("Example\nasdfasfd\nasdfasdf");
+    const Layout lp = computeLayout(plain);
+    for (const QString &text : {plain.text + QStringLiteral("\n"),
+                                QStringLiteral("\n") + plain.text}) {
+        Spec s = plain;
+        s.text = text;
+        const Layout l = computeLayout(s);
+        checkNear(l.sizePt, lp.sizePt, 0.2, "blank edge line keeps the font size");
+        const QImage img = renderToImage(s, l, 360);
+        int top = -1, bottom = -1;
+        for (int y = 0; y < img.height(); ++y)
+            for (int x = 0; x < img.width(); ++x)
+                if (qGray(img.pixel(x, y)) < 128) {
+                    if (top < 0) top = y;
+                    bottom = y;
+                    break;
+                }
+        const double safeTop = (s.pagePt() - s.printablePt()) / 2 * 5.0;   // 360/72
+        const double safeBottom = img.height() - safeTop;
+        checkNear(top - safeTop, safeBottom - 1 - bottom, 6.0,
+                  "text with a blank edge line is centred vertically");
+    }
+}
+
+void testLineSizes()
+{
+    // A half-size second line: the stack still fills the strip, the second line
+    // is drawn at half the first line's size, and the first line can be larger
+    // than it would be with two equal lines.
+    check(parseLineScales(QStringLiteral("100, 50")) == QList<double>({1.0, 0.5}),
+          "line sizes are parsed from percentages");
+    check(parseLineScales(QString()).isEmpty(), "no line sizes means all equal");
+
+    Spec equal;
+    equal.tapeMm = 24.0;
+    equal.text = QStringLiteral("USB CABLES\nTUB-0027 desk shelf");
+    Spec mixed = equal;
+    mixed.lineScales = {1.0, 0.5};
+    const Layout le = computeLayout(equal);
+    const Layout lm = computeLayout(mixed);
+    check(lm.lineFonts.size() == 2, "each line has its own font");
+    checkNear(lm.lineFonts.at(1).pixelSize(), lm.lineFonts.at(0).pixelSize() / 2.0, 1.0,
+              "second line is half the size of the first");
+    check(lm.sizePt > le.sizePt * 1.15, "big line grows when the second line is small");
+    checkNear(lm.inkHeight, mixed.printablePt(), 1.0, "mixed sizes still fill the strip");
+    check(lm.lineOffsets.at(1) < le.lineOffsets.at(1) * 1.2 && lm.lineOffsets.at(1) > 0,
+          "second baseline sits below the first");
+
+    // Repeat-last: a third line takes the last given size.
+    Spec three = mixed;
+    three.text += QStringLiteral("\nthird");
+    check(qFuzzyCompare(three.lineScale(2), 0.5), "lines past the list repeat the last size");
+}
+
+void testVerticalAlignment()
+{
+    // Top/bottom put the ink against that edge of the printable strip, centre
+    // splits the gap. A fixed small size leaves room to see the difference.
+    auto inkRows = [](const Spec &s) {
+        const QImage img = renderToImage(s, computeLayout(s), 360);
+        int top = -1, bottom = -1;
+        for (int y = 0; y < img.height(); ++y)
+            for (int x = 0; x < img.width(); ++x)
+                if (qGray(img.pixel(x, y)) < 128) {
+                    if (top < 0) top = y;
+                    bottom = y;
+                    break;
+                }
+        const double safeTop = (s.pagePt() - s.printablePt()) / 2 * 5.0;   // 360/72
+        return std::pair<double, double>(top - safeTop,
+                                         img.height() - safeTop - 1 - bottom);
+    };
+    Spec s;
+    s.tapeMm = 24.0;
+    s.text = QStringLiteral("TUB");
+    s.autoSize = false;
+    s.sizePt = 12.0;
+    s.valign = VAlign::Top;
+    auto [tTop, tBottom] = inkRows(s);
+    s.valign = VAlign::Bottom;
+    auto [bTop, bBottom] = inkRows(s);
+    s.valign = VAlign::Center;
+    auto [cTop, cBottom] = inkRows(s);
+    checkNear(tTop, 0, 3, "top alignment puts ink at the top of the strip");
+    checkNear(bBottom, 0, 3, "bottom alignment puts ink at the bottom of the strip");
+    checkNear(cTop, cBottom, 4, "centre alignment splits the gap");
+    check(tBottom > 40 && bTop > 40, "small text leaves a visible gap on the other side");
+}
+
+void testLogoAndQr(const QString &workDir)
+{
+    // A logo and a QR code are independent elements and both land on the label.
+    if (!qrAvailable()) {
+        std::printf("skipped: built without libqrencode\n");
+        return;
+    }
+    QImage logo(64, 64, QImage::Format_RGB32);
+    logo.fill(Qt::black);
+    const QString logoPath = workDir + QStringLiteral("/logo.png");
+    logo.save(logoPath);
+
+    Spec qrOnly;
+    qrOnly.tapeMm = 24.0;
+    qrOnly.text = QStringLiteral("TUB-0027");
+    qrOnly.codeType = CodeType::Qr;
+    qrOnly.codeData = QStringLiteral("stocker:container:TUB-0027");
+    const Layout lq = computeLayout(qrOnly);
+
+    Spec both = qrOnly;
+    both.picturePath = logoPath;
+    const Layout lb = computeLayout(both);
+    check(lb.artworks.size() == 2, "picture and QR code are both laid out");
+    check(lb.lengthPt > lq.lengthPt + lb.artworks.at(0).width,
+          "label grew to hold the logo as well as the QR code");
+
+    // A scaled-down picture takes proportionally less length.
+    Spec half = both;
+    half.pictureScale = 0.5;
+    const Layout lh = computeLayout(half);
+    checkNear(lh.artworks.at(0).width, lb.artworks.at(0).width / 2, 0.5,
+              "picture at 50 % takes half the length");
+
+    // Logo left, QR right, via an extra element: ink at both ends, text between.
+    Spec split = qrOnly;
+    split.codeType = CodeType::None;
+    split.picturePath = logoPath;
+    split.extraArtwork << Artwork{QString(), CodeType::Qr,
+                                  QStringLiteral("stocker:container:TUB-0027"), ArtSide::Right};
+    const Layout ls = computeLayout(split);
+    check(ls.artworks.size() == 2 && ls.artworks.at(1).side == ArtSide::Right,
+          "extra QR element is placed on the right");
+    const QImage img = renderToImage(split, ls, 180);
+    auto inkInColumns = [&img](int from, int to) {
+        for (int x = std::max(0, from); x < std::min(img.width(), to); ++x)
+            for (int y = 0; y < img.height(); ++y)
+                if (qGray(img.pixel(x, y)) < 64)
+                    return true;
+        return false;
+    };
+    const double dotsPerPt = 180 / 72.0;
+    const int m = int(split.marginMm * PtPerMm * dotsPerPt);
+    const int logoW = int(ls.artworks.at(0).width * dotsPerPt);
+    const int qrW = int(ls.artworks.at(1).width * dotsPerPt);
+    check(inkInColumns(m + 2, m + logoW - 2), "logo is drawn at the left end");
+    check(inkInColumns(img.width() - m - qrW + 2, img.width() - m - 2),
+          "QR code is drawn at the right end");
+    check(renderCode(CodeType::Qr, QStringLiteral("x")).isNull() == false, "QR encoder works");
 }
 
 void testStatusDecoding()
@@ -420,6 +592,10 @@ int main(int argc, char *argv[])
     testPdfGeometry(dir.path());
     testGlyphDetection();
     testArtwork();
+    testLogoAndQr(dir.path());
+    testBlankLinesDoNotShiftText();
+    testVerticalAlignment();
+    testLineSizes();
     testStatusDecoding();
     testSdpChannel();
     testOpenTimeout(dir.path());
