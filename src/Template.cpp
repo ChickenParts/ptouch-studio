@@ -57,6 +57,7 @@ QString codeName(CodeType t)
     switch (t) {
     case CodeType::Qr:      return QStringLiteral("qr");
     case CodeType::Code128: return QStringLiteral("code128");
+    case CodeType::DataMatrix: return QStringLiteral("datamatrix");
     default:                return QString();
     }
 }
@@ -65,6 +66,7 @@ CodeType codeFromName(const QString &s)
 {
     if (s == QStringLiteral("qr"))      return CodeType::Qr;
     if (s == QStringLiteral("code128")) return CodeType::Code128;
+    if (s == QStringLiteral("datamatrix")) return CodeType::DataMatrix;
     return CodeType::None;
 }
 

@@ -7,6 +7,9 @@
 #ifdef PTOUCH_HAVE_QRENCODE
 #include <qrencode.h>
 #endif
+#ifdef PTOUCH_HAVE_DMTX
+#include <dmtx.h>
+#endif
 
 namespace ptouch {
 namespace {
@@ -116,7 +119,64 @@ QImage renderQr(const QString &data, QString *error)
 #endif
 }
 
+// Square ECC 200, the smallest size that holds the data. libdmtx draws the
+// symbol into its own image, one pixel per module here; its rows run bottom
+// to top, so they are read back flipped.
+QImage renderDataMatrix(const QString &data, QString *error)
+{
+#ifdef PTOUCH_HAVE_DMTX
+    const QByteArray payload = data.toUtf8();
+    DmtxEncode *enc = dmtxEncodeCreate();
+    if (!enc) {
+        if (error)
+            *error = tr("cannot encode this text as a Data Matrix code");
+        return {};
+    }
+    dmtxEncodeSetProp(enc, DmtxPropModuleSize, 1);
+    dmtxEncodeSetProp(enc, DmtxPropMarginSize, 0);
+    dmtxEncodeSetProp(enc, DmtxPropSizeRequest, DmtxSymbolSquareAuto);
+    QByteArray buffer = payload;
+    if (dmtxEncodeDataMatrix(enc, int(buffer.size()),
+                             reinterpret_cast<unsigned char *>(buffer.data())) != DmtxPass) {
+        dmtxEncodeDestroy(&enc);
+        if (error)
+            *error = tr("cannot encode this text as a Data Matrix code");
+        return {};
+    }
+    const int w = dmtxImageGetProp(enc->image, DmtxPropWidth);
+    const int h = dmtxImageGetProp(enc->image, DmtxPropHeight);
+    constexpr int Quiet = DataMatrixQuietModules;
+    QImage image(w + 2 * Quiet, h + 2 * Quiet, QImage::Format_Grayscale8);
+    image.fill(0xff);
+    for (int y = 0; y < h; ++y) {
+        uchar *line = image.scanLine(Quiet + (h - 1 - y));
+        for (int x = 0; x < w; ++x) {
+            int value = 255;
+            dmtxImageGetPixelValue(enc->image, x, y, 0, &value);
+            if (value < 128)
+                line[Quiet + x] = 0x00;
+        }
+    }
+    dmtxEncodeDestroy(&enc);
+    return image;
+#else
+    Q_UNUSED(data)
+    if (error)
+        *error = tr("this build has no Data Matrix support (libdmtx was missing)");
+    return {};
+#endif
+}
+
 } // namespace
+
+bool dataMatrixAvailable()
+{
+#ifdef PTOUCH_HAVE_DMTX
+    return true;
+#else
+    return false;
+#endif
+}
 
 bool qrAvailable()
 {
@@ -134,6 +194,7 @@ QImage renderCode(CodeType type, const QString &data, QString *error)
     switch (type) {
     case CodeType::Code128: return renderCode128(data, error);
     case CodeType::Qr:      return renderQr(data, error);
+    case CodeType::DataMatrix: return renderDataMatrix(data, error);
     default:                return {};
     }
 }

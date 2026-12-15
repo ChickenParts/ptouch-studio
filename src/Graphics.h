@@ -12,15 +12,27 @@ enum class CodeType {
     None,
     Code128,   // drawn here, no library needed
     Qr,        // needs libqrencode at build time
+    DataMatrix,  // square ECC 200; needs libdmtx at build time
 };
 
 // Quiet zone, in modules, that renderCode() puts around a QR code.
 constexpr int QrQuietModules = 4;
-// Blank the layout leaves around a printed QR code, in modules; see fitQrToDots().
+// Blank the layout leaves around a printed QR code, in modules; see fitCodeToDots().
 constexpr int QrMinQuietModules = 3;
+// The same for Data Matrix: the standard asks for one module; two is kept.
+constexpr int DataMatrixQuietModules = 2;
+constexpr int DataMatrixMinQuietModules = 2;
 
-// Whether this build can produce QR codes.
+// QR and Data Matrix: square codes that are sized in whole printer dots.
+inline bool isMatrixCode(CodeType t) { return t == CodeType::Qr || t == CodeType::DataMatrix; }
+// Quiet zone renderCode() draws around a matrix code, and the least the
+// layout keeps, in modules.
+inline int codeQuietModules(CodeType t) { return t == CodeType::Qr ? QrQuietModules : DataMatrixQuietModules; }
+inline int codeMinQuietModules(CodeType t) { return t == CodeType::Qr ? QrMinQuietModules : DataMatrixMinQuietModules; }
+
+// Whether this build can produce QR codes, and Data Matrix codes.
 bool qrAvailable();
+bool dataMatrixAvailable();
 
 // Renders `data` as a barcode image, black on white, one pixel per module.
 // Scaling to the label happens later, so the result stays crisp at any size.

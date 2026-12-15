@@ -29,12 +29,14 @@ the device directly — before every print.
   glyphs rather than from the font metrics.
 - Any installed font, alignment, fixed or growing length, margins, line spacing,
   frame, mirroring for transparent tape, copies.
-- **Pictures, QR codes and barcodes** beside the text, on either side and scaled
+- **Pictures, QR codes, Data Matrix codes and barcodes** beside the text, on either side and scaled
   to the printable height. Barcodes are sized by module width rather than by the
   space available — a bar squeezed below a quarter millimetre is unreadable, and
-  the application says so before the tape is spent. QR modules are whole
-  printer dots, drawn without smoothing, as large as still leaves three modules
-  of blank around the code (the tape edge counts).
+  the application says so before the tape is spent. QR and Data Matrix modules
+  are whole printer dots, drawn without smoothing, as large as still leaves
+  three (QR) or two (Data Matrix) modules of blank around the code (the tape
+  edge counts). Data Matrix needs far fewer modules for a short code, so on the
+  same tape its modules are larger.
 - **Batch printing** from a list: one label per line, `|` splits lines within a
   label. Combined with a single cut at the end this is the cheap way to label a
   whole shelf.
@@ -105,8 +107,9 @@ cmake --build build
 sudo cmake --install build
 ```
 
-Needs Qt 6.2 or newer, a C++20 compiler and CMake ≥ 3.21. `libqrencode` is
-optional — without it everything works except QR codes. At runtime it wants
+Needs Qt 6.2 or newer, a C++20 compiler and CMake ≥ 3.21. `libqrencode` and
+`libdmtx` are optional — without them everything works except QR and Data Matrix
+codes; `-DPTOUCH_REQUIRE_CODES=ON` makes either one missing a build error. At runtime it wants
 `bluez`, `cups` and the P-touch CUPS driver from
 [philpem/printer-driver-ptouch](https://github.com/philpem/printer-driver-ptouch),
 packaged as `printer-driver-ptouch` on Debian and Ubuntu and in the Arch AUR. On

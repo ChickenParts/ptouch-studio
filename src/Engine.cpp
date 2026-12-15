@@ -266,26 +266,28 @@ double dotPtOf(const Spec &spec)
     return 72.0 / dpiOf(spec);
 }
 
-// A QR code is printed with every module a whole number of printer dots, on
+// A QR or Data Matrix code is printed with every module a whole number of printer dots, on
 // the head's dot grid and without smoothing. Squeezed to fit, modules come out
 // a dot narrower or wider at random and their edges grey, which the monochrome
 // head then thresholds one way or the other; both cost more reading distance
 // than a slightly smaller, even module does.
 //
 // The module is the largest whole number of dots that leaves at least
-// QrMinQuietModules of blank above and below the code. That blank is the
+// codeMinQuietModules() of blank above and below the code. That blank is the
 // head rows the code does not use plus the blank tape edge the head cannot
 // reach (none with a frame, which runs along the printable strip). Along the
 // tape the side margin gives the blank; where it is too short the image gets
-// white columns. The standard asks for four modules; readers manage with less,
-// and on 24 mm tape the fourth would cost a whole dot per module.
+// white columns. For QR the standard asks for four modules; readers manage with
+// less, and on 24 mm tape the fourth would cost a whole dot per module.
 //
-// `code` is renderCode()'s image: one pixel per module, four-module quiet
-// zone. The result is one pixel per printer dot, without the quiet zone.
-QImage fitQrToDots(const QImage &code, const Spec &spec, double marginPt, double scale,
-                   double *widthPt)
+// `code` is renderCode()'s image: one pixel per module, with its quiet zone.
+// The result is one pixel per printer dot, without the quiet zone.
+QImage fitCodeToDots(const QImage &code, CodeType type, const Spec &spec, double marginPt,
+                     double scale, double *widthPt)
 {
-    const int modules = code.height() - 2 * QrQuietModules;
+    const int quiet = codeQuietModules(type);
+    const int minQuiet = codeMinQuietModules(type);
+    const int modules = code.height() - 2 * quiet;
     const double dotPt = dotPtOf(spec);
     const int headDots = int(std::lround(spec.printablePt() / dotPt));
     const int budget = std::max(modules, int(std::floor(headDots * scale + 1e-6)));
@@ -294,13 +296,13 @@ QImage fitQrToDots(const QImage &code, const Spec &spec, double marginPt, double
     int dots = std::max(1, budget / modules);
     for (; dots > 1; --dots) {
         const double blankPt = (headDots - dots * modules) / 2.0 * dotPt + edgePt;
-        if (blankPt + 1e-6 >= QrMinQuietModules * dots * dotPt)
+        if (blankPt + 1e-6 >= minQuiet * dots * dotPt)
             break;
     }
-    const double needPt = QrMinQuietModules * dots * dotPt;
+    const double needPt = minQuiet * dots * dotPt;
     const int pad = marginPt + 1e-6 >= needPt ? 0 : int(std::ceil((needPt - marginPt) / dotPt - 1e-6));
 
-    const QImage bare = code.copy(QrQuietModules, QrQuietModules, modules, modules);
+    const QImage bare = code.copy(quiet, quiet, modules, modules);
     const QImage scaled = bare.scaled(modules * dots, modules * dots, Qt::IgnoreAspectRatio,
                                       Qt::FastTransformation);
     QImage out(scaled.width() + 2 * pad, scaled.height(), QImage::Format_Grayscale8);
@@ -405,8 +407,9 @@ Layout computeLayout(const Spec &spec)
         PlacedArtwork placed;
         placed.image = image;
         double qrWidth = 0;
-        if (item.codeType == CodeType::Qr && image.height() > 2 * QrQuietModules) {
-            placed.image = fitQrToDots(image, spec, margin, std::clamp(item.scale, 0.1, 1.0), &qrWidth);
+        if (isMatrixCode(item.codeType) && image.height() > 2 * codeQuietModules(item.codeType)) {
+            placed.image = fitCodeToDots(image, item.codeType, spec, margin,
+                                         std::clamp(item.scale, 0.1, 1.0), &qrWidth);
             placed.onDotGrid = true;
         }
         placed.side = item.side;
@@ -432,9 +435,9 @@ Layout computeLayout(const Spec &spec)
             // Same concern for QR: below about 0.4 mm per module reading gets
             // unreliable, and on narrow tape that happens quickly.
             const double moduleMm = height / placed.image.height() / PtPerMm;
-            if (item.codeType == CodeType::Qr && moduleMm < 0.4) {
+            if (isMatrixCode(item.codeType) && moduleMm < 0.4) {
                 layout.warnings << QCoreApplication::translate("Label",
-                                    "QR modules are %1 mm — use wider tape or less content")
+                                    "code modules are %1 mm — use wider tape or less content")
                                        .arg(moduleMm, 0, 'f', 2);
             }
         }
