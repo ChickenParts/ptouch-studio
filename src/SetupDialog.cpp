@@ -3,6 +3,7 @@
 #include "Config.h"
 #include "Log.h"
 #include "Sdp.h"
+#include "SetupHelper.h"
 
 #include <QApplication>
 #include <QComboBox>
@@ -10,6 +11,9 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QProcess>
@@ -283,6 +287,11 @@ void SetupDialog::runSystemSetup()
         return;
     }
 
+    if (setupHelperEnabled() && !choice.usb) {
+        runHelperSetup(choice.mac, choice.model);
+        return;
+    }
+
     const QString queue = cfg.printer.isEmpty() ? QString::fromLatin1(DefaultQueue)
                                                 : cfg.printer;
     const QString owner = qEnvironmentVariable("USER");
@@ -328,6 +337,37 @@ void SetupDialog::runSystemSetup()
         appendLog(tr("Cancelled — no administrator rights granted."));
     } else {
         appendLog(tr("Setup failed (code %1).").arg(process.exitCode()));
+    }
+    setWorking(false);
+    recheck();
+}
+
+// Helper mode: the host binds the port on its configured adapter and creates
+// the queue; this side only remembers the result.
+void SetupDialog::runHelperSetup(const QString &mac, const QString &model)
+{
+    setWorking(true, tr("Setting up the port and the print queue on the host …"));
+    QApplication::processEvents();
+    const QJsonObject r = setupHelperRequest(
+        {{QStringLiteral("op"), QStringLiteral("setup")}, {QStringLiteral("mac"), mac},
+         {QStringLiteral("channel"), m_channelBox->value()}}, 180000);
+    for (const QJsonValue &step : r.value(QStringLiteral("steps")).toArray())
+        appendLog(step.toString());
+    if (r.contains(QStringLiteral("detail")))
+        appendLog(r.value(QStringLiteral("detail")).toString());
+    log::block(QStringLiteral("setup helper reply"),
+               QString::fromUtf8(QJsonDocument(r).toJson(QJsonDocument::Compact)));
+    if (r.value(QStringLiteral("ok")).toBool()) {
+        Config cfg = Config::load();
+        cfg.printer = r.value(QStringLiteral("queue")).toString();
+        cfg.device = r.value(QStringLiteral("device")).toString();
+        cfg.mac = mac;
+        if (!model.isEmpty())
+            cfg.model = model;
+        cfg.save();
+        appendLog(tr("Setup complete."));
+    } else {
+        appendLog(tr("Setup failed: %1").arg(r.value(QStringLiteral("error")).toString()));
     }
     setWorking(false);
     recheck();

@@ -6,6 +6,7 @@
 #include "Printer.h"
 #include "MainWindow.h"
 #include "Provision.h"
+#include "SetupHelper.h"
 #include "Sdp.h"
 #include "Status.h"
 #include "Template.h"
@@ -760,6 +761,27 @@ int cmdSetup(const QStringList &args)
             err() << log << Qt::endl << QStringLiteral("Pairing failed.") << Qt::endl;
             return 1;
         }
+    }
+
+    if (setupHelperEnabled()) {
+        // The host binds the port on its adapter and creates its own queue.
+        out() << QStringLiteral("Setting up the port and the print queue on the host …") << Qt::endl;
+        const QJsonObject r = setupHelperRequest(
+            {{QStringLiteral("op"), QStringLiteral("setup")}, {QStringLiteral("mac"), mac},
+             {QStringLiteral("channel"), channel}}, 180000);
+        for (const QJsonValue &step : r.value(QStringLiteral("steps")).toArray())
+            out() << QStringLiteral("  ") << step.toString() << Qt::endl;
+        if (!r.value(QStringLiteral("ok")).toBool()) {
+            err() << r.value(QStringLiteral("error")).toString() << Qt::endl;
+            return 1;
+        }
+        cfg.printer = r.value(QStringLiteral("queue")).toString();
+        cfg.device = r.value(QStringLiteral("device")).toString();
+        cfg.mac = mac;
+        cfg.model = model;
+        cfg.save();
+        out() << QStringLiteral("Configuration saved: %1").arg(Config::configFilePath()) << Qt::endl;
+        return cmdCheck();
     }
 
     const QString queue = p.value(QStringLiteral("queue"));

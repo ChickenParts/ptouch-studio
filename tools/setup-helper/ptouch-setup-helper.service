@@ -1,0 +1,24 @@
+# The privileged half of "set up the printer" (see ptouch-setup-helper).
+# Root, because pairing, binding /dev/rfcommN and lpadmin need it; confined to
+# what those need.
+[Unit]
+Description=P-touch Studio setup helper (pair, RFCOMM port, CUPS queue)
+Requires=ptouch-setup-helper.socket
+After=bluetooth.service cups.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/ptouch-studio/ptouch-setup-helper
+Environment=PTOUCH_HELPER_ETC=/etc/ptouch
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/ptouch
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_BLUETOOTH
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native

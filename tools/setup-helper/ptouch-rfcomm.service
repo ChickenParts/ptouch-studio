@@ -1,0 +1,18 @@
+# Binds /dev/rfcommN to the printer's serial port on one adapter. The values
+# come from /etc/ptouch/rfcomm.env, written by ptouch-setup-helper.
+[Unit]
+Description=RFCOMM port for the Brother P-touch label printer
+After=bluetooth.service
+Requires=bluetooth.service
+ConditionPathExists=/etc/ptouch/rfcomm.env
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/ptouch/rfcomm.env
+ExecStartPre=-/usr/bin/rfcomm release ${PTOUCH_RFCOMM_INDEX}
+ExecStart=/usr/bin/rfcomm -i ${PTOUCH_ADAPTER} bind ${PTOUCH_RFCOMM_INDEX} ${PTOUCH_MAC} ${PTOUCH_CHANNEL}
+ExecStop=/usr/bin/rfcomm release ${PTOUCH_RFCOMM_INDEX}
+
+[Install]
+WantedBy=multi-user.target
