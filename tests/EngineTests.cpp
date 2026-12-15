@@ -5,6 +5,8 @@
 // too large while every other measurement looks right. So this does not merely do
 // arithmetic — it rasterises the produced PDF and measures the ink.
 #include "Engine.h"
+#include "Graphics.h"
+#include "Template.h"
 #include "Sdp.h"
 #include "Status.h"
 
@@ -13,6 +15,7 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 
 #include <cerrno>
@@ -413,8 +416,11 @@ void testLogoAndQr(const QString &workDir)
     Spec split = qrOnly;
     split.codeType = CodeType::None;
     split.picturePath = logoPath;
-    split.extraArtwork << Artwork{QString(), CodeType::Qr,
-                                  QStringLiteral("stocker:container:TUB-0027"), ArtSide::Right};
+    Artwork rightQr;
+    rightQr.codeType = CodeType::Qr;
+    rightQr.codeData = QStringLiteral("stocker:container:TUB-0027");
+    rightQr.side = ArtSide::Right;
+    split.extraArtwork << rightQr;
     const Layout ls = computeLayout(split);
     check(ls.artworks.size() == 2 && ls.artworks.at(1).side == ArtSide::Right,
           "extra QR element is placed on the right");
@@ -434,6 +440,189 @@ void testLogoAndQr(const QString &workDir)
     check(inkInColumns(img.width() - m - qrW + 2, img.width() - m - 2),
           "QR code is drawn at the right end");
     check(renderCode(CodeType::Qr, QStringLiteral("x")).isNull() == false, "QR encoder works");
+}
+
+void testTemplateFields()
+{
+    const Record r{{QStringLiteral("code"), QStringLiteral("TUB-0027")},
+                   {QStringLiteral("category"), QStringLiteral("USB CABLES")},
+                   {QStringLiteral("hint"), QString()},
+                   {QStringLiteral("evil"), QStringLiteral("{code}")},
+                   {QStringLiteral("multi"), QStringLiteral("a\nb")}};
+    QStringList missing;
+    check(substituteFields(QStringLiteral("{category} / {code}"), r, &missing)
+              == QStringLiteral("USB CABLES / TUB-0027") && missing.isEmpty(),
+          "fields are substituted");
+    check(substituteFields(QStringLiteral("{{code}} {{ }}"), r) == QStringLiteral("{code} { }"),
+          "doubled braces give literal braces");
+    check(substituteFields(QStringLiteral("{evil}"), r) == QStringLiteral("{code}"),
+          "values are not expanded again");
+    check(substituteFields(QStringLiteral("{multi}"), r) == QStringLiteral("a b"),
+          "line breaks in values become spaces");
+    check(substituteFields(QStringLiteral("{1x} {not a field}"), r)
+              == QStringLiteral("{1x} {not a field}"), "non-names in braces are kept");
+    substituteFields(QStringLiteral("{code} {nope}"), r, &missing);
+    check(missing == QStringList{QStringLiteral("nope")}, "missing fields are reported");
+
+    Spec t;
+    t.tapeMm = 24.0;
+    t.text = QStringLiteral("{category}\n{code}\n{hint}");
+    t.codeType = CodeType::Qr;
+    t.codeData = QStringLiteral("stocker:container:{code}");
+    check(templateFields(t) == QStringList({QStringLiteral("category"), QStringLiteral("code"),
+                                            QStringLiteral("hint")}),
+          "template fields are listed in order");
+    Spec filled;
+    QString error;
+    check(fillTemplate(t, r, &filled, &error) && filled.codeData
+              == QStringLiteral("stocker:container:TUB-0027"), "codes are filled too");
+    check(!fillTemplate(t, Record{{QStringLiteral("code"), QStringLiteral("X")}}, &filled, &error)
+              && error.contains(QStringLiteral("category")), "a missing field is an error");
+
+    // An empty optional hint on its own line disappears and the stack regrows.
+    Spec twoLines = t;
+    twoLines.text = QStringLiteral("{category}\n{code}");
+    Spec a, b;
+    fillTemplate(t, r, &a);
+    fillTemplate(twoLines, r, &b);
+    checkNear(computeLayout(a).sizePt, computeLayout(b).sizePt, 0.2,
+              "an empty last-line hint does not shrink the text");
+}
+
+void testTemplateRoundTrip(const QString &workDir)
+{
+    QImage logo(32, 16, QImage::Format_RGB32);
+    logo.fill(Qt::black);
+    const QString logoPath = workDir + QStringLiteral("/tpl-logo.png");
+    logo.save(logoPath);
+
+    Template tpl;
+    tpl.name = QStringLiteral("Stocker container");
+    tpl.sample = {{QStringLiteral("code"), QStringLiteral("TUB-0001")},
+                  {QStringLiteral("category"), QStringLiteral("SAMPLE")}};
+    Spec &s = tpl.spec;
+    s.tapeMm = 24.0;
+    s.text = QStringLiteral("{category}\n{code}");
+    s.family = QStringLiteral("DejaVu Sans");
+    s.bold = false;
+    s.italic = true;
+    s.autoSize = false;
+    s.sizePt = 17.5;
+    s.align = Align::Right;
+    s.valign = VAlign::Bottom;
+    s.lineSpacing = 1.25;
+    s.lineScales = {1.0, 0.45};
+    s.autoLength = false;
+    s.lengthMm = 70;
+    s.marginMm = 2.5;
+    s.frame = true;
+    s.mirror = true;
+    s.autocut = false;
+    s.picturePath = logoPath;
+    s.pictureSide = ArtSide::Left;
+    s.pictureScale = 0.6;
+    s.codeType = CodeType::Qr;
+    s.codeData = QStringLiteral("stocker:container:{code}");
+    s.artworkSide = ArtSide::Right;
+    Artwork bar;
+    bar.codeType = CodeType::Code128;
+    bar.codeData = QStringLiteral("{code}");
+    bar.side = ArtSide::Right;
+    bar.scale = 0.5;
+    s.extraArtwork << bar;
+
+    const QString path = workDir + QStringLiteral("/t.") + QString::fromLatin1(TemplateSuffix);
+    QString error;
+    check(saveTemplateFile(path, tpl, &error), "template is saved: " + error);
+    QFile::remove(logoPath);   // the file must not depend on the original picture
+
+    Template back;
+    check(loadTemplateFile(path, &back, &error), "template is loaded: " + error);
+    const Spec &b = back.spec;
+    check(back.name == tpl.name && back.sample == tpl.sample, "name and sample survive");
+    check(b.text == s.text && b.tapeMm == s.tapeMm && b.family == s.family
+              && b.bold == s.bold && b.italic == s.italic && b.autoSize == s.autoSize
+              && qFuzzyCompare(b.sizePt, s.sizePt) && b.align == s.align
+              && b.valign == s.valign && qFuzzyCompare(b.lineSpacing, s.lineSpacing)
+              && b.lineScales == s.lineScales && b.autoLength == s.autoLength
+              && qFuzzyCompare(b.lengthMm, s.lengthMm) && qFuzzyCompare(b.marginMm, s.marginMm)
+              && b.frame == s.frame && b.mirror == s.mirror && b.autocut == s.autocut,
+          "every layout setting survives the round trip");
+    check(!b.pictureData.isEmpty() && b.pictureSide == ArtSide::Left
+              && qFuzzyCompare(b.pictureScale, 0.6), "picture is embedded with side and size");
+    check(b.codeType == CodeType::Qr && b.codeData == s.codeData
+              && b.artworkSide == ArtSide::Right, "code survives");
+    check(b.extraArtwork.size() == 1 && b.extraArtwork.at(0).codeType == CodeType::Code128
+              && qFuzzyCompare(b.extraArtwork.at(0).scale, 0.5), "extra artwork survives");
+    check(computeLayout(b).artworks.size() == 3, "embedded picture renders without the file");
+
+    // A second save of the loaded template is byte-identical (stable format).
+    QFile f(path);
+    f.open(QIODevice::ReadOnly);
+    QByteArray json = f.readAll();
+    f.close();
+    check(templateToJson(back) == json, "saving a loaded template gives the same file");
+
+    // Damage the picture: the checksum catches it.
+    const int at = json.indexOf("\"data_base64\": \"") + 16;
+    json[at] = json[at] == 'A' ? 'B' : 'A';
+    check(!templateFromJson(json, &back, &error) && error.contains(QStringLiteral("sha256")),
+          "a damaged embedded picture is refused");
+    check(!templateFromJson(QByteArray("{\"format\":\"ptouch-studio-template\",\"version\":99}"),
+                            &back, &error), "an unknown version is refused");
+}
+
+void testBatchPdf(const QString &workDir)
+{
+    Spec t;
+    t.tapeMm = 12.0;
+    t.text = QStringLiteral("{category}");
+    const QList<Record> records = {{{QStringLiteral("category"), QStringLiteral("USB")}},
+                                   {{QStringLiteral("category"), QStringLiteral("SCREWS AND NUTS")}}};
+    QList<Spec> specs;
+    QList<Layout> layouts;
+    for (const Record &r : records) {
+        Spec s;
+        fillTemplate(t, r, &s);
+        specs << s;
+        layouts << computeLayout(s);
+    }
+    const QString batch = workDir + QStringLiteral("/batch.pdf");
+    check(writePdfPages(batch, specs, layouts), "batch PDF is written");
+
+    QProcess info;
+    info.start(QStringLiteral("pdfinfo"), {QStringLiteral("-f"), QStringLiteral("1"),
+                                           QStringLiteral("-l"), QStringLiteral("2"), batch});
+    if (!info.waitForFinished(10000) || info.exitCode() != 0) {
+        std::printf("skipped: pdfinfo not available\n");
+        return;
+    }
+    const QString out = QString::fromUtf8(info.readAllStandardOutput());
+    QList<double> lengths;
+    static const QRegularExpression re(QStringLiteral("Page\\s+\\d+ size:\\s+([\\d.]+) x ([\\d.]+)"));
+    for (auto it = re.globalMatch(out); it.hasNext();)
+        lengths << it.next().captured(2).toDouble();
+    check(lengths.size() == 2, "batch PDF has one page per record");
+    if (lengths.size() == 2) {
+        checkNear(lengths.at(0), layouts.at(0).lengthPt, 1.0, "page 1 has its own length");
+        checkNear(lengths.at(1), layouts.at(1).lengthPt, 1.0, "page 2 has its own length");
+    }
+
+    // Page 2 of the batch rasterises exactly like a single PDF of that label.
+    const QString single = workDir + QStringLiteral("/single.pdf");
+    writePdf(single, specs.at(1), layouts.at(1));
+    auto raster = [&workDir](const QString &pdf, int page, const QString &stem) {
+        QProcess::execute(QStringLiteral("pdftoppm"),
+                          {QStringLiteral("-r"), QStringLiteral("180"), QStringLiteral("-gray"),
+                           QStringLiteral("-f"), QString::number(page), QStringLiteral("-l"),
+                           QString::number(page), QStringLiteral("-singlefile"), pdf,
+                           workDir + QLatin1Char('/') + stem});
+        return QImage(workDir + QLatin1Char('/') + stem + QStringLiteral(".pgm"));
+    };
+    const QImage fromBatch = raster(batch, 2, QStringLiteral("b2"));
+    const QImage fromSingle = raster(single, 1, QStringLiteral("s1"));
+    check(!fromBatch.isNull() && fromBatch == fromSingle,
+          "batch page is identical to the single-label PDF");
 }
 
 void testStatusDecoding()
@@ -596,6 +785,9 @@ int main(int argc, char *argv[])
     testBlankLinesDoNotShiftText();
     testVerticalAlignment();
     testLineSizes();
+    testTemplateFields();
+    testTemplateRoundTrip(dir.path());
+    testBatchPdf(dir.path());
     testStatusDecoding();
     testSdpChannel();
     testOpenTimeout(dir.path());

@@ -148,11 +148,22 @@ double Spec::pagePt() const
 QList<Artwork> Spec::artworkItems() const
 {
     QList<Artwork> items;
-    if (!picturePath.isEmpty())
-        items << Artwork{picturePath, CodeType::None, QString(), pictureSide,
-                         std::clamp(pictureScale, 0.1, 1.0)};
-    if (codeType != CodeType::None)
-        items << Artwork{QString(), codeType, codeData, artworkSide};
+    if (!picturePath.isEmpty() || !pictureData.isEmpty()) {
+        Artwork a;
+        a.picturePath = picturePath;
+        a.pictureData = pictureData;
+        a.pictureFormat = pictureFormat;
+        a.side = pictureSide;
+        a.scale = std::clamp(pictureScale, 0.1, 1.0);
+        items << a;
+    }
+    if (codeType != CodeType::None) {
+        Artwork a;
+        a.codeType = codeType;
+        a.codeData = codeData;
+        a.side = artworkSide;
+        items << a;
+    }
     for (const Artwork &a : extraArtwork) {
         if (!a.isEmpty())
             items << a;
@@ -345,9 +356,11 @@ Layout computeLayout(const Spec &spec)
     QStringList errors;
     for (const Artwork &item : spec.artworkItems()) {
         QString error;
-        const QImage image = item.picturePath.isEmpty()
-                                 ? renderCode(item.codeType, item.codeData, &error)
-                                 : loadPicture(item.picturePath, &error);
+        const QImage image = !item.pictureData.isEmpty()
+                                 ? loadPictureData(item.pictureData, item.pictureFormat, &error)
+                             : !item.picturePath.isEmpty()
+                                 ? loadPicture(item.picturePath, &error)
+                                 : renderCode(item.codeType, item.codeData, &error);
         if (!error.isEmpty())
             errors << error;
         if (image.isNull())
@@ -572,30 +585,60 @@ void paintLabel(QPainter &painter, const Spec &spec, const Layout &layout, int d
     painter.drawImage(QRectF(0, 0, layout.lengthPt, spec.pagePt()), image);
 }
 
-PageSize writePdf(const QString &path, const Spec &spec, const Layout &layout)
+namespace {
+
+QPageSize labelPageSize(const Spec &spec, const Layout &layout)
 {
-    const double wPt = spec.pagePt();
-    const double hPt = layout.lengthPt;
+    return QPageSize(QSizeF(spec.pagePt(), layout.lengthPt), QPageSize::Point,
+                     QStringLiteral("label"), QPageSize::ExactMatch);
+}
 
-    QPdfWriter writer(path);
-    writer.setResolution(600);
-    writer.setPageSize(QPageSize(QSizeF(wPt, hPt), QPageSize::Point,
-                                 QStringLiteral("label"), QPageSize::ExactMatch));
-    writer.setPageMargins(QMarginsF(0, 0, 0, 0), QPageLayout::Point);
-
-    QPainter p(&writer);
-    const double s = writer.resolution() / 72.0;
+// Paints one label onto the current PDF page: the tape runs across the page.
+void paintPdfPage(QPainter &p, double resolution, const Spec &spec, const Layout &layout)
+{
+    p.save();
+    const double s = resolution / 72.0;
     p.scale(s, s);
-    p.translate(wPt, 0);          // the tape runs across the page direction
+    p.translate(spec.pagePt(), 0);
     p.rotate(90);
     if (spec.mirror) {
         p.translate(layout.lengthPt, 0);
         p.scale(-1, 1);
     }
-    paintLabel(p, spec, layout, writer.resolution());
-    p.end();
+    paintLabel(p, spec, layout, int(resolution));
+    p.restore();
+}
 
-    return {int(qRound(wPt)), int(qRound(hPt))};
+} // namespace
+
+bool writePdfPages(const QString &path, const QList<Spec> &specs, const QList<Layout> &layouts)
+{
+    if (specs.isEmpty() || specs.size() != layouts.size())
+        return false;
+    QPdfWriter writer(path);
+    writer.setResolution(600);
+    writer.setPageSize(labelPageSize(specs.first(), layouts.first()));
+    writer.setPageMargins(QMarginsF(0, 0, 0, 0), QPageLayout::Point);
+
+    QPainter p;
+    if (!p.begin(&writer))
+        return false;
+    for (int i = 0; i < specs.size(); ++i) {
+        if (i > 0) {
+            // The size has to be set before newPage() for it to apply to it.
+            writer.setPageSize(labelPageSize(specs.at(i), layouts.at(i)));
+            writer.setPageMargins(QMarginsF(0, 0, 0, 0), QPageLayout::Point);
+            writer.newPage();
+        }
+        paintPdfPage(p, writer.resolution(), specs.at(i), layouts.at(i));
+    }
+    return p.end();
+}
+
+PageSize writePdf(const QString &path, const Spec &spec, const Layout &layout)
+{
+    writePdfPages(path, {spec}, {layout});
+    return {int(qRound(spec.pagePt())), int(qRound(layout.lengthPt))};
 }
 
 } // namespace ptouch
