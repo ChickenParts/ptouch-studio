@@ -33,6 +33,14 @@ configure_file(src/Version.h.in ${CMAKE_CURRENT_BINARY_DIR}/Version.h @ONLY)
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
     pkg_check_modules(QRENCODE IMPORTED_TARGET libqrencode)
+    pkg_check_modules(DMTX IMPORTED_TARGET libdmtx)
+endif()
+# QR and Data Matrix are optional, but a build meant for printing labels from
+# templates must not quietly lose one: -DPTOUCH_REQUIRE_CODES=ON makes a
+# missing library an error.
+option(PTOUCH_REQUIRE_CODES "fail if libqrencode or libdmtx is missing" OFF)
+if(PTOUCH_REQUIRE_CODES AND NOT (QRENCODE_FOUND AND DMTX_FOUND))
+    message(FATAL_ERROR "PTOUCH_REQUIRE_CODES: libqrencode and libdmtx are both required")
 endif()
 
 add_library(ptouch-core STATIC
@@ -54,6 +62,13 @@ if(QRENCODE_FOUND)
     message(STATUS "QR codes enabled (libqrencode ${QRENCODE_VERSION})")
 else()
     message(STATUS "libqrencode not found — building without QR codes")
+endif()
+if(DMTX_FOUND)
+    target_link_libraries(ptouch-core PRIVATE PkgConfig::DMTX)
+    target_compile_definitions(ptouch-core PRIVATE PTOUCH_HAVE_DMTX)
+    message(STATUS "Data Matrix enabled (libdmtx ${DMTX_VERSION})")
+else()
+    message(STATUS "libdmtx not found — building without Data Matrix")
 endif()
 
 # ---------------------------------------------------------------- application

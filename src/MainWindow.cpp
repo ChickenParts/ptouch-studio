@@ -398,8 +398,11 @@ QWidget *MainWindow::buildControls()
     m_artworkKind->addItem(tr("none"), int(CodeType::None));
     m_artworkKind->addItem(tr("QR code"), int(CodeType::Qr));
     m_artworkKind->addItem(tr("Barcode (Code 128)"), int(CodeType::Code128));
-    if (!qrAvailable())
-        m_artworkKind->removeItem(1);   // built without libqrencode
+    m_artworkKind->addItem(tr("Data Matrix"), int(CodeType::DataMatrix));
+    if (!dataMatrixAvailable())   // built without libdmtx
+        m_artworkKind->removeItem(m_artworkKind->findData(int(CodeType::DataMatrix)));
+    if (!qrAvailable())           // built without libqrencode
+        m_artworkKind->removeItem(m_artworkKind->findData(int(CodeType::Qr)));
     connect(m_artworkKind, &QComboBox::currentIndexChanged,
             this, &MainWindow::artworkKindChanged);
     artForm->addRow(tr("Kind"), m_artworkKind);

@@ -147,6 +147,8 @@ int cmdPrint(const QStringList &args)
                  QStringLiteral("text")});
     p.addOption({QStringLiteral("barcode"), QStringLiteral("Code 128 barcode"),
                  QStringLiteral("text")});
+    p.addOption({QStringLiteral("datamatrix"), QStringLiteral("Data Matrix code with this content"),
+                 QStringLiteral("text")});
     p.addOption({QStringLiteral("artwork-right"),
                  QStringLiteral("put picture or code on the right instead of the left")});
     p.addOption({QStringLiteral("from-file"),
@@ -162,7 +164,8 @@ int cmdPrint(const QStringList &args)
     // so the positional arguments are already just the lines of text.
     const QStringList text = p.positionalArguments();
     const bool hasArtwork = p.isSet(QStringLiteral("image")) || p.isSet(QStringLiteral("qr"))
-                            || p.isSet(QStringLiteral("barcode"));
+                            || p.isSet(QStringLiteral("barcode"))
+                            || p.isSet(QStringLiteral("datamatrix"));
     // A list file brings its own text, so none is required on the command line.
     if (text.isEmpty() && !hasArtwork && !p.isSet(QStringLiteral("from-file"))) {
         err() << QStringLiteral("No text given.") << Qt::endl;
@@ -193,6 +196,9 @@ int cmdPrint(const QStringList &args)
     } else if (p.isSet(QStringLiteral("barcode"))) {
         spec.codeType = CodeType::Code128;
         spec.codeData = p.value(QStringLiteral("barcode"));
+    } else if (p.isSet(QStringLiteral("datamatrix"))) {
+        spec.codeType = CodeType::DataMatrix;
+        spec.codeData = p.value(QStringLiteral("datamatrix"));
     }
     if (p.isSet(QStringLiteral("artwork-right")))
     {

@@ -316,6 +316,52 @@ void testArtwork()
     }
 }
 
+void testDataMatrix()
+{
+    if (!dataMatrixAvailable()) {
+        std::printf("skipped: built without libdmtx\n");
+        return;
+    }
+    // A container code is 14×14 modules: up to eight codewords, and digit
+    // pairs take one each. renderCode() adds a two-module quiet zone.
+    const QImage raw = renderCode(CodeType::DataMatrix, QStringLiteral("TUB-0027"));
+    check(raw.width() == 14 + 2 * DataMatrixQuietModules && raw.height() == raw.width(),
+          "TUB-0027 is a 14x14 Data Matrix");
+    check(renderCode(CodeType::DataMatrix, QStringLiteral("CTRXX-0001")).width() == 18,
+          "a five-letter prefix and four digits still fit 14x14");
+    check(renderCode(CodeType::DataMatrix, QStringLiteral("CTRXX-99999")).width() == 20,
+          "five digits need 16x16");
+
+    // The solid finder edges are the left column and the bottom row.
+    const auto dark = [&](int x, int y) {
+        return raw.pixelColor(x + DataMatrixQuietModules, y + DataMatrixQuietModules).lightness() < 128;
+    };
+    bool left = true, bottom = true;
+    for (int i = 0; i < 14; ++i) {
+        left = left && dark(0, i);
+        bottom = bottom && dark(i, 13);
+    }
+    check(left && bottom, "Data Matrix finder L is on the left and bottom");
+    bool alternates = true;
+    for (int x = 0; x < 14; ++x)
+        alternates = alternates && dark(x, 0) == (x % 2 == 0);
+    check(alternates, "Data Matrix top edge alternates (so it is not upside down)");
+
+    // On 24 mm tape: 9 dots a module (126 of 128); above and below 1 dot plus
+    // the 21-dot tape edge, more than two modules.
+    Spec dm;
+    dm.tapeMm = 24.0;
+    dm.codeType = CodeType::DataMatrix;
+    dm.codeData = QStringLiteral("TUB-0027");
+    const Layout l = computeLayout(dm);
+    check(l.artwork.height() == 126 && l.artwork.width() == 126,
+          "24 mm: a 14x14 Data Matrix gets 9 dots per module");
+    checkNear(l.artworkWidth, 126 * 72.0 / 180.0, 1e-6, "Data Matrix image is one pixel per dot");
+
+    QString error;
+    check(renderCode(CodeType::DataMatrix, QString(), &error).isNull(), "empty data gives no code");
+}
+
 void testBlankLinesDoNotShiftText()
 {
     // A stray newline before or after the text must neither shrink it nor push
@@ -815,6 +861,7 @@ int main(int argc, char *argv[])
     testArtwork();
     testLogoAndQr(dir.path());
     testBlankLinesDoNotShiftText();
+    testDataMatrix();
     testVerticalAlignment();
     testLineSizes();
     testTemplateFields();
