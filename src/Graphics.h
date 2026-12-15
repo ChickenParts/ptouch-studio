@@ -16,6 +16,8 @@ enum class CodeType {
 
 // Quiet zone, in modules, that renderCode() puts around a QR code.
 constexpr int QrQuietModules = 4;
+// Blank the layout leaves around a printed QR code, in modules; see fitQrToDots().
+constexpr int QrMinQuietModules = 3;
 
 // Whether this build can produce QR codes.
 bool qrAvailable();

@@ -140,6 +140,7 @@ struct PlacedArtwork {
     QImage image;
     double width = 0;          // along the tape, in points
     ArtSide side = ArtSide::Left;
+    bool onDotGrid = false;    // a QR code: one pixel per printer dot, drawn unsmoothed
 };
 
 struct Layout {

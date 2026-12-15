@@ -14,6 +14,7 @@
 #include <QSizeF>
 
 #include <algorithm>
+#include <cmath>
 
 namespace ptouch {
 
@@ -254,30 +255,65 @@ struct Measurement {
     QList<double> offsets;  // baseline of each line below the first one
 };
 
-// renderCode() surrounds a QR code with the four-module quiet zone the standard
-// asks for. Blank tape the head cannot reach and the side margin already give
-// clearance, so only the part of the quiet zone that the surroundings do not
-// cover is kept; the code itself grows accordingly. On narrow tape, where the
-// unprintable edge is thin, or a frame runs along the strip, the full quiet
-// zone stays.
-QImage trimQrQuietZone(const QImage &image, const Spec &spec, double marginPt)
+int dpiOf(const Spec &spec)
 {
-    const int modules = image.height() - 2 * QrQuietModules;
-    // A frame is drawn on the edge of the printable strip, so with a frame
-    // there is no blank tape next to the code: keep the full quiet zone.
-    const double clearancePt = spec.frame
-                                   ? 0.0
-                                   : std::min((spec.tapePt() - spec.printablePt()) / 2, marginPt);
-    int keep = QrQuietModules;
-    for (int q = 0; q <= QrQuietModules; ++q) {
-        const double modulePt = spec.printablePt() / (modules + 2 * q);
-        if (clearancePt + 1e-6 >= (QrQuietModules - q) * modulePt) {
-            keep = q;
+    const PrinterModel *printer = modelFor(spec.model);
+    return printer ? printer->dpi : DefaultDpi;
+}
+
+double dotPtOf(const Spec &spec)
+{
+    return 72.0 / dpiOf(spec);
+}
+
+// A QR code is printed with every module a whole number of printer dots, on
+// the head's dot grid and without smoothing. Squeezed to fit, modules come out
+// a dot narrower or wider at random and their edges grey, which the monochrome
+// head then thresholds one way or the other; both cost more reading distance
+// than a slightly smaller, even module does.
+//
+// The module is the largest whole number of dots that leaves at least
+// QrMinQuietModules of blank above and below the code. That blank is the
+// head rows the code does not use plus the blank tape edge the head cannot
+// reach (none with a frame, which runs along the printable strip). Along the
+// tape the side margin gives the blank; where it is too short the image gets
+// white columns. The standard asks for four modules; readers manage with less,
+// and on 24 mm tape the fourth would cost a whole dot per module.
+//
+// `code` is renderCode()'s image: one pixel per module, four-module quiet
+// zone. The result is one pixel per printer dot, without the quiet zone.
+QImage fitQrToDots(const QImage &code, const Spec &spec, double marginPt, double scale,
+                   double *widthPt)
+{
+    const int modules = code.height() - 2 * QrQuietModules;
+    const double dotPt = dotPtOf(spec);
+    const int headDots = int(std::lround(spec.printablePt() / dotPt));
+    const int budget = std::max(modules, int(std::floor(headDots * scale + 1e-6)));
+    const double edgePt = spec.frame ? 0.0 : (spec.tapePt() - spec.printablePt()) / 2;
+
+    int dots = std::max(1, budget / modules);
+    for (; dots > 1; --dots) {
+        const double blankPt = (headDots - dots * modules) / 2.0 * dotPt + edgePt;
+        if (blankPt + 1e-6 >= QrMinQuietModules * dots * dotPt)
             break;
-        }
     }
-    const int cut = QrQuietModules - keep;
-    return image.copy(cut, cut, image.width() - 2 * cut, image.height() - 2 * cut);
+    const double needPt = QrMinQuietModules * dots * dotPt;
+    const int pad = marginPt + 1e-6 >= needPt ? 0 : int(std::ceil((needPt - marginPt) / dotPt - 1e-6));
+
+    const QImage bare = code.copy(QrQuietModules, QrQuietModules, modules, modules);
+    const QImage scaled = bare.scaled(modules * dots, modules * dots, Qt::IgnoreAspectRatio,
+                                      Qt::FastTransformation);
+    QImage out(scaled.width() + 2 * pad, scaled.height(), QImage::Format_Grayscale8);
+    out.fill(0xff);
+    for (int y = 0; y < scaled.height(); ++y)
+        std::copy_n(scaled.constScanLine(y), scaled.width(), out.scanLine(y) + pad);
+    *widthPt = out.width() * dotPt;
+    return out;
+}
+
+double snapToDots(double pt, double dotPt)
+{
+    return std::round(pt / dotPt) * dotPt;
 }
 
 Measurement measure(const Spec &spec, double sizePt)
@@ -368,8 +404,11 @@ Layout computeLayout(const Spec &spec)
 
         PlacedArtwork placed;
         placed.image = image;
-        if (item.codeType == CodeType::Qr && image.height() > 2 * QrQuietModules)
-            placed.image = trimQrQuietZone(image, spec, margin);
+        double qrWidth = 0;
+        if (item.codeType == CodeType::Qr && image.height() > 2 * QrQuietModules) {
+            placed.image = fitQrToDots(image, spec, margin, std::clamp(item.scale, 0.1, 1.0), &qrWidth);
+            placed.onDotGrid = true;
+        }
         placed.side = item.side;
         const double aspect = double(placed.image.width()) / std::max(1, placed.image.height());
 
@@ -387,8 +426,9 @@ Layout computeLayout(const Spec &spec)
                                        .arg(moduleMm, 0, 'f', 2);
             }
         } else {
-            const double height = safeHeight * std::clamp(item.scale, 0.1, 1.0);
-            placed.width = height * aspect;
+            const double height = placed.onDotGrid ? placed.image.height() * dotPtOf(spec)
+                                                   : safeHeight * std::clamp(item.scale, 0.1, 1.0);
+            placed.width = placed.onDotGrid ? qrWidth : height * aspect;
             // Same concern for QR: below about 0.4 mm per module reading gets
             // unreliable, and on narrow tape that happens quickly.
             const double moduleMm = height / placed.image.height() / PtPerMm;
@@ -398,7 +438,8 @@ Layout computeLayout(const Spec &spec)
                                        .arg(moduleMm, 0, 'f', 2);
             }
         }
-        placed.width = std::max(placed.width, 3.0);
+        if (!placed.onDotGrid)
+            placed.width = std::max(placed.width, 3.0);
         layout.artworkSpace += placed.width + margin;
         layout.artworks << placed;
     }
@@ -492,11 +533,18 @@ void render(QPainter &painter, const Spec &spec, const Layout &layout)
                                   ? spec.printablePt() * 0.75
                                   : std::min(spec.printablePt(), art.width / aspect);
         const double width = art.width;
-        const double y = safeTop + (spec.printablePt() - height) / 2;
-        const double x = art.side == ArtSide::Left ? textLeft : textRight - width;
+        double y = safeTop + (spec.printablePt() - height) / 2;
+        double x = art.side == ArtSide::Left ? textLeft : textRight - width;
+        if (art.onDotGrid) {
+            // One image pixel per printer dot, so it must start on a dot.
+            y = snapToDots(y, dotPtOf(spec));
+            x = art.side == ArtSide::Left ? std::ceil(x / dotPtOf(spec) - 1e-6) * dotPtOf(spec)
+                                          : std::floor(x / dotPtOf(spec) + 1e-6) * dotPtOf(spec);
+        }
 
         painter.save();
-        painter.setRenderHint(QPainter::SmoothPixmapTransform, art.image.height() > 1);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform,
+                              art.image.height() > 1 && !art.onDotGrid);
         painter.drawImage(QRectF(x, y, width, height), art.image);
         painter.restore();
 

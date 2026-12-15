@@ -262,23 +262,55 @@ void testArtwork()
         const Layout lqr = computeLayout(qr);
         check(!lqr.artwork.isNull(), "QR code is rendered");
         check(lqr.artwork.width() == lqr.artwork.height(), "QR code is square");
-        checkNear(lqr.artworkWidth, qr.printablePt(), 1.0, "QR code fills the tape height");
 
-        // On 24 mm tape the blank edges and the side margin give more than four
-        // modules of clearance, so the drawn quiet zone is dropped and the code
-        // grows; on 12 mm tape the thin edge does not, and it is kept.
+        // Every module is a whole number of printer dots, the image one pixel
+        // per dot and pure black and white, so nothing is smoothed or squeezed.
+        const double dotPt = 72.0 / 180.0;
         const QImage raw = renderCode(CodeType::Qr, qr.codeData);
-        check(lqr.artwork.width() == raw.width() - 2 * QrQuietModules,
-              "24 mm: quiet zone left to the blank tape edge");
+        const int modules = raw.height() - 2 * QrQuietModules;   // 25: a version 2 code
+        const auto dotsPerModule = [&](const Layout &l) {
+            return l.artwork.height() % modules == 0 ? l.artwork.height() / modules : -1;
+        };
+        const auto pureBlackAndWhite = [](const QImage &image) {
+            const QImage g = image.convertToFormat(QImage::Format_Grayscale8);
+            for (int y = 0; y < g.height(); ++y)
+                for (int x = 0; x < g.width(); ++x)
+                    if (g.constScanLine(y)[x] != 0 && g.constScanLine(y)[x] != 0xff)
+                        return false;
+            return true;
+        };
+        check(dotsPerModule(lqr) == 5, "24 mm: a 25-module code gets 5 dots per module (125 of 128)");
+        check(pureBlackAndWhite(lqr.artwork), "QR image is pure black and white");
+        checkNear(lqr.artworkWidth, lqr.artwork.width() * dotPt, 1e-6, "QR image is one pixel per dot");
+
+        // The Stocker case: a short code is a 21-module version 1, 6 dots a
+        // module (126 of 128). Above and below that leaves 1 dot plus the
+        // 21-dot blank tape edge, 22 dots: more than 3 modules, less than 4.
+        Spec shortCode = qr;
+        shortCode.codeData = QStringLiteral("TUB-0027");
+        const Layout ls = computeLayout(shortCode);
+        check(ls.artwork.height() == 126, "24 mm: a version 1 code gets 6 dots per module");
+        check(ls.artwork.width() == 126, "the 3 mm side margin is blank enough, no padding");
+
+        // On 12 mm tape the blank edge is thin, so modules shrink until the
+        // unused head rows make up the blank.
         Spec narrow = qr;
         narrow.tapeMm = 12.0;
         const Layout ln = computeLayout(narrow);
-        check(ln.artwork.width() > raw.width() - 2 * QrQuietModules,
-              "12 mm: part of the quiet zone is kept");
-        Spec framed = qr;
+        check(dotsPerModule(ln) == 2, "12 mm: 2 dots per module keep 3 modules of blank");
+
+        // A frame runs along the printable strip, so the tape edge does not count.
+        Spec framed = shortCode;
         framed.frame = true;
-        check(computeLayout(framed).artwork.width() == raw.width(),
-              "with a frame the full quiet zone is kept");
+        const Layout lf = computeLayout(framed);
+        check(lf.artwork.height() == 21 * 4, "with a frame: 4 dots per module, 22 dots blank each side");
+
+        // A side margin too short for the blank is made up with white columns.
+        Spec tight = shortCode;
+        tight.marginMm = 1.0;
+        const Layout lt = computeLayout(tight);
+        check(lt.artwork.height() == 126 && lt.artwork.width() == 126 + 2 * 11,
+              "1 mm margin: 11 white columns each side make 18 dots of blank");
     } else {
         std::printf("skipped: built without libqrencode\n");
     }
